@@ -75,9 +75,9 @@ OvmsVehicleVWeGolf::OvmsVehicleVWeGolf() {
     RegisterCanBus(2, CAN_MODE_LISTEN, CAN_SPEED_500KBPS);
     SetFcanFilter();
     // A can2 restart resets the MCP2515 and turns its filter off (mcp2515::Start()): a shell
-    // `can can2 start`, power management, or the CAN bus watchdog's Reset(). Unfiltered, FCAN loads
-    // the CPU with ~900 frames/s. Every restart ends with "power.can2.on", which is queued and so runs
-    // after Start() has finished: set the filter again there. For a deliberately unfiltered capture,
+    // `can can2 start` or the CAN bus watchdog's Reset(). Unfiltered, FCAN loads the CPU with ~900
+    // frames/s. Every restart ends with "power.can2.on", which is queued and so runs after Start() has
+    // finished: set the filter again there. For a deliberately unfiltered capture,
     // `can can2 setaccfilter` (no arguments) clears it without a restart.
     MyEvents.RegisterEvent(TAG, "power.can2.on", [this](std::string, void*) { SetFcanFilter(); });
 
