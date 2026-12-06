@@ -715,6 +715,20 @@ size_t plugLockStateName(uint8_t v, char* out, size_t cap);
 size_t plugSupplyName(uint8_t v, char* out, size_t cap);
 size_t plugStateName(uint8_t v, char* out, size_t cap);
 
+// BAP error reply (opcode 7): the BCU rejects a request with an error code in the first body byte.
+// Names from a static analysis of the e-Golf on-board charger firmware (5QE915682, software 4120), which
+// advertises the same BAP function list as the e-Golf (78 07 fe e0) [FW]. Not all chargers fitted to
+// the e-Golf may share this firmware; the code is always shown next to the name.
+enum BapErrorCode : uint8_t {
+  ERR_VALUE_OUT_OF_RANGE = 0x41,  // value out of range or malformed (wrong length, bad field value)
+  ERR_START_REFUSED      = 0x42,  // [WIRE: charge start while unplugged] start without external power
+                                  // (charge; climate when profile 0 forbids climate on battery)
+  ERR_TEMP_UNIT_MISMATCH = 0x44,  // profile 0 write with a temperature unit other than the one in use
+  ERR_TIMER_MASK         = 0x46,  // timer enable mask > 7
+};
+// Error code -> text: the name, or "unknown error". Returns the string length (truncated to cap - 1).
+size_t bapErrorName(uint8_t code, char* out, size_t cap);
+
 // GetAll (func 0x01) reply: every property value in function order, concatenated. Values longer than
 // 6 bytes carry a u16le length prefix; shorter ones are fixed-size [WIRE: a 79-byte
 // reply]. Finds `func`'s value (*val / *vlen). Returns false unless the whole body parses

@@ -250,6 +250,7 @@ bool VWeGolfBatteryControl::Begin(BcOp op, bool enable, uint16_t param) {
     m_heat_missing  = 0;
     m_processing    = false;
     m_error         = false;
+    m_error_code    = -1;
     m_tx_fail       = false;
     m_have_profile0 = false;
     m_arm_skipped   = false;
@@ -442,12 +443,12 @@ void VWeGolfBatteryControl::Ticker1(bool bus_alive) {
             m_list_state = LIST_FAILED;
             ESP_LOGW(TAG, "%s FAILED — releasing NM (no response / not confirmed)", what);
         } else {
-            char reason[128];
+            char reason[160], rejected[96];
             // Every command (ON, OFF, SET_CURRENT) reads profile 0 first to arm the matching op, so a
             // missing read is always a valid failure cause.
             const char* cause =
                 m_refused   ? "not started by the car (it processed the start and reported it failed)"
-                : m_error   ? "rejected by the battery control unit"
+                : RejectionText(rejected, sizeof(rejected)) ? rejected
                 : m_tx_fail ? "CAN transmit error (try 'can can3 reset')"
                 : (isHeatOp() && m_trigger_answered)
                             ? (m_enable ? "not started by the car (the heater did not come on)"
@@ -575,10 +576,18 @@ void VWeGolfBatteryControl::IncomingBapStatus(const CAN_frame_t* p_frame) {
         // past a rejection would keep hammering the BCU and could then falsely confirm on a stray
         // later echo. Ticker1's terminal outcome notifies the failure and releases the wake bridge.
         m_error = true;
+        m_error_code = (el.bodyLen >= 1 && el.body != nullptr) ? el.body[0] : -1;
         m_phase = CP_DONE;
         if (m_wake_hold > 1) m_wake_hold = 1;  // release + notify on the next tick
-        ESP_LOGW(TAG, "BatteryControl BAP ERROR (func 0x%02X) — rejected; aborting (no retry)",
-                 el.func);
+        if (m_error_code >= 0) {
+            char name[48];
+            bap::egolf::bapErrorName((uint8_t)m_error_code, name, sizeof(name));
+            ESP_LOGW(TAG, "BatteryControl BAP ERROR (func 0x%02X) code 0x%02X (%s) — rejected; aborting (no retry)",
+                     el.func, (unsigned)m_error_code, name);
+        } else {
+            ESP_LOGW(TAG, "BatteryControl BAP ERROR (func 0x%02X), no code — rejected; aborting (no retry)",
+                     el.func);
+        }
         return;
     }
 
@@ -1205,6 +1214,19 @@ bool VWeGolfBatteryControl::BapClimateAuthoritative() const {
 bool VWeGolfBatteryControl::HeaterAlreadyOff() const {
     return (m_op == BC_WINDOW_HEAT || m_op == BC_SEAT_HEAT) && !m_enable &&
            m_hs_state != 0xFF && m_cs_age <= kClimateFreshSecs && m_hs_state != bap::egolf::CS_RUNNING;
+}
+
+bool VWeGolfBatteryControl::RejectionText(char* out, size_t cap) const {
+    if (!m_error || cap == 0) return false;
+    if (m_error_code < 0) {
+        snprintf(out, cap, "rejected by the battery control unit");
+    } else {
+        char name[48];
+        bap::egolf::bapErrorName((uint8_t)m_error_code, name, sizeof(name));
+        snprintf(out, cap, "rejected by the battery control unit: %s (error 0x%02x)", name,
+                 (unsigned)m_error_code);
+    }
+    return true;
 }
 
 void VWeGolfBatteryControl::UpdateTimerCache(const bap::Element& el) {

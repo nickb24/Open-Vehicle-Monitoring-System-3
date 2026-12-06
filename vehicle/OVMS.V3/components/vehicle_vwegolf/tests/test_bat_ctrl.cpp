@@ -766,11 +766,58 @@ void test_error_aborts_no_retry_no_confirm() {
     for (int i = 0; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
     CHECK(!sent_trigger(kcan(v)), "no trigger re-fire after the BAP ERROR (retry stopped)");
     CHECK(MyNotify.count >= 1, "rejected command raises a failure notification");
-    CHECK(MyNotify.last_value.find("rejected") != std::string::npos,
-          "reason is 'rejected' — the stray 49 58 01 did NOT confirm success");
+    CHECK(MyNotify.last_value == "Charge command failed: rejected by the battery control unit",
+          "reason is 'rejected' (no error code sent) — the stray 49 58 01 did NOT confirm success");
 
     delete v;
 }
+
+// A BAP error's code goes into the failure notification and the CLI result, named per the charger
+// firmware analysis and always with the code. 0x42 was seen on the car for a charge start while
+// unplugged (79 58 42).
+void test_error_code_named() {
+    printf("\ntest_error_code_named\n");
+    char s[128];
+    bap::egolf::bapErrorName(0x42, s, sizeof(s));
+    CHECK(strcmp(s, "start refused, no external power") == 0, "0x42 = start refused, no external power");
+    bap::egolf::bapErrorName(0x41, s, sizeof(s));
+    CHECK(strcmp(s, "value out of range") == 0, "0x41 = value out of range");
+    bap::egolf::bapErrorName(0x44, s, sizeof(s));
+    CHECK(strcmp(s, "temperature unit differs") == 0, "0x44 = temperature unit differs");
+    bap::egolf::bapErrorName(0x46, s, sizeof(s));
+    CHECK(strcmp(s, "timer enable mask out of range") == 0, "0x46 = timer enable mask out of range");
+    bap::egolf::bapErrorName(0x55, s, sizeof(s));
+    CHECK(strcmp(s, "unknown error") == 0, "any other code = unknown error");
+
+    g_metrics = MetricStore{};
+    MyNotify = OvmsNotify{};
+    auto* v = new OvmsVehicleVWeGolf();
+    v->CommandStartCharge();
+    advance_to_profile_phase(v);
+    inject_bap_status(v, bap::egolf::FUNC_PROFILES_ARRAY, make_profile0_array(0x06));  // arm
+    inject_arm_echo(v);                                                                // -> trigger
+    auto err = make_kcan_frame(v, BAP_STS_ID, {0x79, 0x58, 0x42});
+    v->IncomingFrameCan3(&err);
+    for (int i = 0; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
+    CHECK(MyNotify.last_subtype == "xvg.charge" &&
+          MyNotify.last_value == "Charge command failed: rejected by the battery control unit: "
+                                 "start refused, no external power (error 0x42)",
+          "charge start rejected with 0x42: notification names the reason and the code");
+
+    // A CLI read the BCU rejects (0x41): LIST_FAILED, and RejectionText gives the CLI the same text.
+    CHECK(v->test_batctrl().ListProfiles(), "profile list accepted");
+    CHECK(!v->test_batctrl().RejectionText(s, sizeof(s)), "a new command clears the previous rejection");
+    advance_to_profile_phase(v);
+    auto err41 = make_kcan_frame(v, BAP_STS_ID, {0x79, 0x59, 0x41});
+    v->IncomingFrameCan3(&err41);
+    for (int i = 0; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, 100 + i);
+    CHECK(v->test_batctrl().ListStatus() == VWeGolfBatteryControl::LIST_FAILED, "CLI read: LIST_FAILED");
+    CHECK(v->test_batctrl().RejectionText(s, sizeof(s)) &&
+          strcmp(s, "rejected by the battery control unit: value out of range (error 0x41)") == 0,
+          "CLI read rejected with 0x41: RejectionText names it");
+    delete v;
+}
+
 
 void test_profile_read_populates_metrics() {
     printf("\ntest_profile_read_populates_metrics\n");
@@ -2771,6 +2818,7 @@ void test_bat_ctrl_all() {
     test_arm_hard_caps_max_current();
     test_arm_skips_write_when_op_matches();
     test_error_aborts_no_retry_no_confirm();
+    test_error_code_named();
     test_profile_read_populates_metrics();
     // read-only profile list (xvg charge profile list)
     test_list_profiles_readonly();
