@@ -143,8 +143,8 @@ Cabin Climate Control
   telematics unit
 * ``xvg seatheat on`` / ``off`` ``[front|fl|fr]`` is an experimental remote seat heating command. The seat setting
   stays stored in the car until ``xvg seatheat clear``. On right-hand-drive cars ``fl`` is the passenger seat
-* The metrics ``xvg.v.env.heated_front_window`` and ``xvg.v.env.heated_rear_window`` show whether window heating
-  is active as part of remote heating. They do not reflect the heater buttons on the dashboard
+* The metrics ``xvg.v.env.heated_front_window`` and ``xvg.v.env.heated_rear_window`` show whether the car reports
+  window heating running in a remote session (see `Climate and Charge Status`_)
 * The window heaters use additional energy, which reduces range when running on battery power
 
 --------------
@@ -168,3 +168,43 @@ Furthermore to make it compatible with climate control:
 * To avoid climate preconditioning from starting when using the charge start command while unplugged the flag "climatise on battery" is cleared
 
 Charge current limit only supports a few set values: 5A, 10A, 13A or 32A (= Max)
+
+-------------------------
+Climate and Charge Status
+-------------------------
+
+The battery control unit reports its plug, charge and climate status while the car is awake, about every 13 s and
+on every change. OVMS shows it in these metrics:
+
+=================================== =========================================================================
+Metric                              Meaning
+=================================== =========================================================================
+``xvg.v.env.climate.state``         Remote climate: ``idle``, ``running``, ``completed``, ``aborted: <reason>`` …
+``xvg.v.env.climate.heaterstate``   Remote seat / window heating, same values
+``xvg.v.env.climate.mode``          ``climating``, ``heating``, ``cooling``, ``defrost``, ``ventilation`` (or ``none``)
+``xvg.v.env.climate.heaters``       Seat / window heaters running, e.g. ``front window`` (or ``none``)
+``xvg.v.env.climate.raw``           The car's climate status bytes, for diagnosis
+``xvg.v.env.heated_front_window``   Windscreen heating running in a remote session
+``xvg.v.env.heated_rear_window``    Rear window heating running in a remote session
+``xvg.v.c.bcu.mode``                Charge mode: ``off``, ``AC``, ``DC``, ``conditioning`` …
+``xvg.v.c.bcu.state``               Charge state: ``idle``, ``running``, ``completed``, ``aborted: <reason>`` …
+``xvg.v.c.bcu.remaining``           Remaining charge time in minutes, by the minute (-1 = none)
+``xvg.v.c.bcu.startreason``         What started the charge: ``timer 1`` … ``timer 4``, ``immediately`` …
+``xvg.v.c.bcu.raw``                 The car's charge status bytes, for diagnosis
+``xvg.v.c.plug.state``              ``plugged`` / ``unplugged``
+``xvg.v.c.plug.supply``             Power supply: ``inactive``, ``active``, ``charging station connected``
+``xvg.v.c.plug.lock``               Charge port lock: ``locked`` / ``unlocked``
+``xvg.v.c.plug.lockerror``          Charge port lock error: ``no error``, ``auto-lock error``, ``unlock error``
+=================================== =========================================================================
+
+* The value names come from VW's firmware. Most abort reasons have not been seen on a car yet. A value the
+  firmware does not define reads ``unknown (N)``; ``no data`` means nothing has been received yet
+* The climate metrics reset once nothing has been received from the battery control unit for 30 s (climate cannot
+  run while the car sleeps). The plug and charge metrics keep their last values, as the car can charge while asleep
+* While the car is not switched on, ``v.e.hvac`` follows the remote climate state (on while ``running``). While it
+  is switched on, or before the climate status has been received, ``v.e.hvac`` comes from the climate control unit
+  as before. ``v.e.heating`` and ``v.e.cooling`` follow the climate mode
+* A "power reduction" reported while climating counts as ``running``: the car keeps heating at reduced power
+* Alerts: ``xvg.climate`` when remote climate or seat / window heating stops or does not start for a reason (sent
+  only if it does not run again within 15 s, and not when the driver switches the car on or opens it);
+  ``xvg.charge`` when charging is aborted or the charge port lock reports an error
