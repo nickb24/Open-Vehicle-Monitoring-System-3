@@ -74,6 +74,12 @@ OvmsVehicleVWeGolf::OvmsVehicleVWeGolf() {
     // (~70/s), see SetFcanFilter(). Frames are used only while KCAN is idle (IncomingFrameCan2).
     RegisterCanBus(2, CAN_MODE_LISTEN, CAN_SPEED_500KBPS);
     SetFcanFilter();
+    // A can2 restart resets the MCP2515 and turns its filter off (mcp2515::Start()): a shell
+    // `can can2 start`, power management, or the CAN bus watchdog's Reset(). Unfiltered, FCAN loads
+    // the CPU with ~900 frames/s. Every restart ends with "power.can2.on", which is queued and so runs
+    // after Start() has finished: set the filter again there. For a deliberately unfiltered capture,
+    // `can can2 setaccfilter` (no arguments) clears it without a restart.
+    MyEvents.RegisterEvent(TAG, "power.can2.on", [this](std::string, void*) { SetFcanFilter(); });
 
     // The climate controller drives the BCU over the KCAN (comfort) bus.
     m_batctrl.SetBus(m_can3);
@@ -176,6 +182,7 @@ OvmsVehicleVWeGolf::OvmsVehicleVWeGolf() {
 }
 
 OvmsVehicleVWeGolf::~OvmsVehicleVWeGolf() {
+    MyEvents.DeregisterEvent(TAG);
     MyCommandApp.UnregisterCommand("xvg");
     ESP_LOGI(TAG, "Stop vehicle module: VW e-Golf");
 }
@@ -191,10 +198,11 @@ OvmsVehicleVWeGolfInit::OvmsVehicleVWeGolfInit() {
 }
 
 void OvmsVehicleVWeGolf::SetFcanFilter() {
-#ifndef VWEGOLF_NATIVE_TEST
-    // NB mcp2515::Start() disables the filters, so this must run after the bus is started. If can2 is
-    // restarted later (e.g. from the shell), every FCAN frame reaches IncomingFrameCan2 again, which
-    // still ignores all but the charging set.
+#ifdef VWEGOLF_NATIVE_TEST
+    m_test_fcan_filter_sets++;  // the filter itself is hardware only
+#else
+    // NB mcp2515::Start() disables the filters, so this must run after the bus is started: once from
+    // the constructor, and again after every restart ("power.can2.on", see the constructor).
     mcp2515* bus = (mcp2515*)m_can2;
     if (bus == nullptr) {
         ESP_LOGW(TAG, "can2 not available: FCAN charging fallback has no hardware filter");

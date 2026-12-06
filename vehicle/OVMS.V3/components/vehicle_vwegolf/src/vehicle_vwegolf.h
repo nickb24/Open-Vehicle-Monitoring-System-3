@@ -185,6 +185,8 @@ class OvmsVehicleVWeGolf : public OvmsVehicle {
  public:
     uint8_t test_bus_idle_ticks() const { return m_bus_idle_ticks; }
     VWeGolfBatteryControl& test_batctrl() { return m_batctrl; }
+    int test_fcan_filter_sets() const { return m_test_fcan_filter_sets; }
+    int m_test_fcan_filter_sets = 0;  // SetFcanFilter() calls
 #endif
 };
 
