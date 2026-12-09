@@ -10,3 +10,5 @@ OvmsCommandApp      MyCommandApp;
 OvmsVehicleFactory  MyVehicleFactory;
 OvmsNotify          MyNotify;
 OvmsEvents          MyEvents;
+pcpapp              MyPcpApp;
+OvmsPollers         MyPollers;

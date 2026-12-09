@@ -35,6 +35,19 @@ Open Vehicle Monitor System v3 - Change log
     xvg.v.c.plug.supply              -- power supply state (inactive, active, charging station connected)
     xvg.v.c.plug.lock                -- charge port lock (locked / unlocked)
     xvg.v.c.plug.lockerror           -- charge port lock error (no error, auto-lock error, unlock error)
+- VW e-Golf: car state (off / awake / charging / on) from bus activity, ignition and the charging flag;
+    v.e.aux12v is on while the car is awake. Optional read-only diagnostics on the OBD CAN (can1,
+    needs the gateway's diagnostic CAN on the OVMS can1): with xvg obd.enable set, OVMS switches can1
+    on only while the car is charging or switched on and reads the battery management mode every 60 s.
+    Requests pause while another tester is on the OBD CAN, and on can1 errors.
+  New config:
+    [xvg] obd.enable (bool, default no)
+  New commands:
+    xvg obd status|pause|resume
+  New metrics:
+    xvg.v.state                      -- car state: off, awake, charging, on
+    xvg.v.state.reason               -- what the car state is based on
+    xvg.b.bms.mode                   -- battery management mode (0 standby, 1 HV active, ...; -1 not read)
 - Server V2 (MP): added an optional liveness check in the web UI. When enabled, the client sends
     an MP ping after the configured period without inbound traffic and reconnects if no response is
     received within another 30 seconds. When disabled, the existing `timeout.rx` workaround remains

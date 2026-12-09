@@ -92,6 +92,52 @@ Others
   of ``Motor_EV_01`` in opendbc), HV charging in progress, or remote climate running. It clears when KCAN goes silent
 * OVMS Power Management (``power`` config) relies on this metric to tell whether the 12V battery is being charged
 
+---------
+Car State
+---------
+
+OVMS works out the car's state from what it sees on the buses; it sends nothing for this.
+
+=========================== ==========================================================================
+Metric                      Meaning
+=========================== ==========================================================================
+``xvg.v.state``             ``off`` (asleep, no bus traffic), ``awake``, ``charging``, ``on`` (ignition on)
+``xvg.v.state.reason``      What the state is based on, e.g. ``ignition on``, ``charging, FCAN (KCAN asleep)``
+=========================== ==========================================================================
+
+* ``charging`` and ``on`` are entered once their evidence has held for 30 s, and left at once
+* ``v.e.aux12v`` is on while the state is not ``off``
+
+--------------------------
+OBD Diagnostics (optional)
+--------------------------
+
+OVMS can read values from the car's control units over the diagnostic CAN (the bus of the OBD socket), with
+read-only requests (UDS ReadDataByIdentifier). It never writes, codes, adapts or clears fault codes. So far it
+reads the battery management mode.
+
+* Off by default. To enable: ``config set xvg obd.enable yes``
+* Needs the diagnostic CAN of the J533 gateway connected to the OVMS can1 (DB9 pin 7 CAN-H, pin 2 CAN-L)
+* OVMS switches can1 on only while the car is charging or switched on (``xvg.v.state`` ``charging`` / ``on``) and
+  off again afterwards. It never wakes the car for this
+* Requests are sent only while the car's buses and the gateway are active
+* A tester at the OBD socket (OBD dongle, VCDS, a workshop's ODIS) shares the diagnostic CAN with OVMS. OVMS stops
+  its requests while it sees one, until 10 minutes after the tester's last request. ``xvg obd pause`` stops them
+  until ``xvg obd resume``, a module restart or a vehicle module reload
+* Before you send diagnostic requests yourself on can1 (e.g. ``obdii can1 request ...`` in the OVMS shell), run
+  ``xvg obd pause``, and ``xvg obd resume`` afterwards. Replies from other control units pause the reading for
+  10 minutes anyway, but replies from the battery controller (0x7E5 / 0x7ED) do not, and OVMS could take one for its
+  own reading
+* If can1 reports errors (error-passive), OVMS stops can1 until the car has been asleep
+* ``xvg obd status`` shows whether OVMS reads, and if not, why
+
+=========================== ==========================================================================
+Metric                      Meaning
+=========================== ==========================================================================
+``xvg.b.bms.mode``          Battery management mode, read every 60 s: 0 standby, 1 HV active, 2 balancing,
+                            3 / 4 external charging, 5 error, 6 DC charging, 7 initializing (-1 = not read yet)
+=========================== ==========================================================================
+
 -------------------------
 Doors, Windows and Lights
 -------------------------
@@ -126,23 +172,14 @@ Cabin Climate Control
 * Temperature setpoint is set in the car's infotainment system (e-Manager)
 * Climatise on battery power is force-enabled
 * OVMS may show the car as charging/plugged-in even if it is not charging/plugged-in
-* Climate control heats or cools the cabin only. Window heating is a separate remote function, as in the car's own
-  remote control: ``xvg windowheat on`` / ``off`` heats the windscreen and rear window, on its own or while
-  climate is running. ``xvg windowheat on|off front`` or ``rear`` switches one window only (experimental; the
-  car's own remote control always switches both)
-* Window and seat heating commands count as done only once the car reports the heater running (for ``off``: no
-  longer running); otherwise they fail with "not started by the car". If the car starts only some of the
-  requested heaters, an info notification names the ones it did not start
+* Climate control heats or cools the cabin only
 * Every climate start clears any window heating option stored in the car. The former
   ``xvg charge profile set 0 frontwindow`` setting has been removed
 * With window heating included in a climate start, the windscreen only heated below 4 °C outside, as set in the
-  HVAC module (08) adaptation "IDE07303-Rem.start funct.:activ.temper. of windshield defrost.heat." (default 4 °C).
-  Whether this also applies to ``xvg windowheat`` is not yet known
+  HVAC module (08) adaptation "IDE07303-Rem.start funct.:activ.temper. of windshield defrost.heat." (default 4 °C)
 * The outside temperature ``v.e.temp`` comes from the outside sensor's unfiltered value while the car is switched off,
   and from the instrument cluster's filtered value (the one on the dashboard) while it is on, as in VW's own
   telematics unit
-* ``xvg seatheat on`` / ``off`` ``[front|fl|fr]`` is an experimental remote seat heating command. The seat setting
-  stays stored in the car until ``xvg seatheat clear``. On right-hand-drive cars ``fl`` is the passenger seat
 * The metrics ``xvg.v.env.heated_front_window`` and ``xvg.v.env.heated_rear_window`` show whether the car reports
   window heating running in a remote session (see `Climate and Charge Status`_)
 * The window heaters use additional energy, which reduces range when running on battery power
