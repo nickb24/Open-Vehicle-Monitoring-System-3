@@ -48,6 +48,14 @@ Open Vehicle Monitor System v3 - Change log
     xvg.v.state                      -- car state: off, awake, charging, on
     xvg.v.state.reason               -- what the car state is based on
     xvg.b.bms.mode                   -- battery management mode (0 standby, 1 HV active, ...; -1 not read)
+- VW e-Golf: battery variant (190: 24.2 kWh / 300: 35.8 kWh) detected from the VIN (pack code or model
+    year; model year 2017 stays unknown), can be set explicitly. Needed for the battery health values.
+  New config:
+    [xvg] variant (auto, 190, 300; default auto)
+    [xvg] variant.detected (last detected variant, set by the module)
+  New metrics:
+    xvg.b.variant                    -- battery variant: 190, 300 (0 = unknown)
+    xvg.b.variant.source             -- config, VIN, VIN model year, stored, unknown
 - Server V2 (MP): added an optional liveness check in the web UI. When enabled, the client sends
     an MP ping after the configured period without inbound traffic and reconnects if no response is
     received within another 30 seconds. When disabled, the existing `timeout.rx` workaround remains

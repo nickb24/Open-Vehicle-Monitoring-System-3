@@ -108,6 +108,29 @@ Metric                      Meaning
 * ``charging`` and ``on`` are entered once their evidence has held for 30 s, and left at once
 * ``v.e.aux12v`` is on while the state is not ``off``
 
+---------------
+Battery Variant
+---------------
+
+The e-Golf was built with two battery packs: the "190" (24.2 kWh, 75 Ah, model years 2014–2016) and the "300"
+(35.8 kWh, 111 Ah, model years 2017–2021). Battery health values (state of health, charge cycles) depend on which
+one is fitted. OVMS works it out from the VIN, which the car sends on the comfort bus; it sends nothing for this.
+
+* VINs with the e-Golf code in characters 4–8 (North America: ``PP7AU`` / ``KP7AU`` = 190, ``PR7AU`` / ``KR7AU``
+  = 300) name the pack directly
+* Other VINs (``ZZZAU``) give the model year: 2014–2016 = 190, 2018–2021 = 300. Model year 2017 covers both packs,
+  so the variant stays unknown; set it yourself: ``config set xvg variant 190`` or ``config set xvg variant 300``
+* An explicit setting is never overridden; ``config set xvg variant auto`` (the default) returns to detection
+* The last detected variant is kept (``xvg variant.detected``), so it is known after a module restart before the car
+  sends its VIN again
+
+=========================== ==========================================================================
+Metric                      Meaning
+=========================== ==========================================================================
+``xvg.b.variant``           Battery variant: 190, 300, or 0 = unknown
+``xvg.b.variant.source``    Where it comes from: ``config``, ``VIN``, ``VIN model year``, ``stored``, ``unknown``
+=========================== ==========================================================================
+
 --------------------------
 OBD Diagnostics (optional)
 --------------------------
