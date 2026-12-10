@@ -773,12 +773,12 @@ void test_error_aborts_no_retry_no_confirm() {
 }
 
 // A BAP error's code goes into the failure notification and the CLI result. Only codes seen on the car
-// get a name: 0x42 for a charge start while unplugged (79 58 42). Any other code is "unknown error".
+// get a name: 0x42 for a charge start with the plug not locked (79 58 42). Any other code is "unknown error".
 void test_error_code_named() {
     printf("\ntest_error_code_named\n");
     char s[128];
     bap::egolf::bapErrorName(0x42, s, sizeof(s));
-    CHECK(strcmp(s, "start refused") == 0, "0x42 = start refused (seen on the car)");
+    CHECK(strcmp(s, "start refused, charge plug not locked") == 0, "0x42 = start refused, charge plug not locked");
     for (uint8_t code : {0x41, 0x44, 0x46, 0x55}) {
         bap::egolf::bapErrorName(code, s, sizeof(s));
         CHECK(strcmp(s, "unknown error") == 0, "codes not seen on the car = unknown error");
@@ -796,7 +796,7 @@ void test_error_code_named() {
     for (int i = 0; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
     CHECK(MyNotify.last_subtype == "xvg.charge" &&
           MyNotify.last_value == "Charge command failed: rejected by the battery control unit: "
-                                 "start refused (error 0x42)",
+                                 "start refused, charge plug not locked (error 0x42)",
           "charge start rejected with 0x42: notification names the reason and the code");
 
     // A CLI read the BCU rejects (0x41): LIST_FAILED, and RejectionText gives the CLI the same text.
