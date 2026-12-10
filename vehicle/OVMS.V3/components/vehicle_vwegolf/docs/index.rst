@@ -206,7 +206,6 @@ Metric                              Meaning
 * Alerts: ``xvg.climate`` when remote climate or seat / window heating stops or does not start for a reason (sent
   only if it does not run again within 15 s, and not when the driver switches the car on or opens it);
   ``xvg.charge`` when charging is aborted or the charge port lock reports an error
-* When the battery control unit rejects a command, the failure alert and the command's output name the reason
-  and the car's error code, e.g. "start refused, no external power (error 0x42)" for a charge start while the
-  car is unplugged. The names come from an analysis of the charger firmware; only 0x42 has been seen on a car
-  so far
+* When the battery control unit rejects a command, the failure alert and the command's output give the car's
+  error code. Codes seen on the car also get a name: "start refused (error 0x42)" was sent for a charge start
+  while the car was unplugged. Any other code reads "unknown error (error 0xNN)"

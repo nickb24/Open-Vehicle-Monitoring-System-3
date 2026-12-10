@@ -324,10 +324,7 @@ size_t plugStateName(uint8_t v, char* out, size_t cap) {
 }
 size_t bapErrorName(uint8_t v, char* out, size_t cap) {
   static const ValueName kBapErrors[] = {
-    {ERR_VALUE_OUT_OF_RANGE, "value out of range"},
-    {ERR_START_REFUSED, "start refused, no external power"},  // [WIRE: charge start while unplugged]
-    {ERR_TEMP_UNIT_MISMATCH, "temperature unit differs"},
-    {ERR_TIMER_MASK, "timer enable mask out of range"},
+    {ERR_START_REFUSED, "start refused"},  // [WIRE: charge start while unplugged]
   };
   for (const auto& e : kBapErrors)
     if (e.value == v) return appendf(out, cap, 0, "%s%s", e.name, "");
