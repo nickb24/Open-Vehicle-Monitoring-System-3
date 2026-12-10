@@ -165,12 +165,9 @@ class OvmsVehicleVWeGolf : public OvmsVehicle {
     // temp; charge locations 1-3 = flags/current/soc). Blocks (bounded) for the controller's result.
     void CommandSetProfile(OvmsWriter* writer, int argc, const char* const* argv);
 
-    // `xvg windowheat on|off [both|front|rear]` / `xvg seatheat on|off [front|fl|fr]`: fire-and-forget
-    // remote heating (like climatecontrol). `xvg seatheat clear`: profile-0 RMW dropping the stored seat
-    // bits (blocks).
+    // `xvg windowheat on|off [both|front|rear]`: fire-and-forget remote window heating (like
+    // climatecontrol).
     void CommandWindowHeat(OvmsWriter* writer, bool enable, int argc, const char* const* argv);
-    void CommandSeatHeat(OvmsWriter* writer, bool enable, int argc, const char* const* argv);
-    void CommandSeatHeatClear(OvmsWriter* writer);
 
     // `xvg charge timer ...` handlers. list = read-only; set/enable/disable/clear write to the car
     // (recurring timers only). Each blocks (bounded) for the BatteryControl controller's result.

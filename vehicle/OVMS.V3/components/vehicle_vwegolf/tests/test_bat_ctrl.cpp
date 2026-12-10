@@ -2027,7 +2027,7 @@ void test_processing_holds_retry() {
     delete v;
 }
 
-// A seat / window heating STOP while a fresh ClimateState says heating isn't running ends at once, with
+// A window heating STOP while a fresh ClimateState says heating isn't running ends at once, with
 // no arm and no trigger (the OCU's check; such a stop left the BCU in Processing for 25 s on-car). With
 // heating running, or no ClimateState heard, the stop goes out as before.
 void test_heat_stop_when_idle() {
@@ -2035,20 +2035,17 @@ void test_heat_stop_when_idle() {
     using namespace bap::egolf;
     const std::vector<uint8_t> kHeatIdle    = {0x11, 0x00, 0x00, 0x0a, 0x00, 0xcb, 0x00};  // climate running
     const std::vector<uint8_t> kHeatRunning = {0x11, 0x00, 0x00, 0x0a, 0x00, 0xcc, 0x20};  // + rear window
-    struct Case { bool seat; const std::vector<uint8_t>* cs; bool stopSent; const char* what; };
+    struct Case { const std::vector<uint8_t>* cs; bool stopSent; const char* what; };
     const Case cases[] = {
-        {true,  &kHeatIdle,    false, "seat OFF, heater idle -> no arm, no stop"},
-        {false, &kHeatIdle,    false, "window OFF, heater idle -> no arm, no stop"},
-        {false, &kHeatRunning, true,  "window OFF, heater running -> arm + stop"},
-        {true,  nullptr,       true,  "seat OFF, no ClimateState heard -> arm + stop"},
+        {&kHeatIdle,    false, "window OFF, heater idle -> no arm, no stop"},
+        {&kHeatRunning, true,  "window OFF, heater running -> arm + stop"},
+        {nullptr,       true,  "window OFF, no ClimateState heard -> arm + stop"},
     };
     for (const Case& c : cases) {
         g_metrics = MetricStore{};
         MyNotify = OvmsNotify{};
         auto* v = new OvmsVehicleVWeGolf();
-        bool ok = c.seat ? v->test_batctrl().SeatHeat(false, PO_SEAT_FL)
-                         : v->test_batctrl().WindowHeat(false, kBothWindows);
-        CHECK(ok, "stop accepted");
+        CHECK(v->test_batctrl().WindowHeat(false, kBothWindows), "stop accepted");
         advance_to_profile_phase(v);
         if (c.cs) inject_bap_status(v, FUNC_CLIMATE_STATE, *c.cs);  // the wake GetAll / a heartbeat
         kcan(v)->tx_log.clear();
@@ -2062,7 +2059,7 @@ void test_heat_stop_when_idle() {
         if (!c.stopSent) {
             for (int i = 0; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
             CHECK(MyNotify.count == 0, "nothing to stop: ends as done, no failure notification");
-            CHECK(v->test_batctrl().SeatHeat(true, PO_SEAT_FL), "the next command is accepted");
+            CHECK(v->test_batctrl().WindowHeat(true, kBothWindows), "the next command is accepted");
         }
         delete v;
     }
@@ -2104,7 +2101,7 @@ void test_window_heat_single() {
     delete v;
 }
 
-// Seat / window heating is confirmed from the ClimateState heater state (low nibble of byte 5) and the
+// Window heating is confirmed from the ClimateState heater state (low nibble of byte 5) and the
 // heater bits (byte 6), not from 49 58: during climate the BCU answered a windscreen start with
 // "49 58 01" at once while no heater came on (seen on the car). A matching 49 58 only stops the trigger
 // from being re-sent. Climate (high nibble) plays no part: a rear window start without climate confirms.
@@ -2117,7 +2114,6 @@ void test_heat_confirm_from_climate_state() {
     const std::vector<uint8_t> rearAlone    = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x20};  // [WIRE]
     const std::vector<uint8_t> idle         = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbb, 0x00};  // [WIRE]
     const std::vector<uint8_t> bitsNotRun   = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbb, 0x20};  // heater idle, bit set
-    const std::vector<uint8_t> seatFl       = {0x05, 0x00, 0x00, 0x0a, 0x00, 0xcc, 0x01};
 
     // Windscreen during climate: immediate 49 58 01, the heater state never runs -> failed, one trigger.
     g_metrics = MetricStore{};
@@ -2208,60 +2204,6 @@ void test_heat_confirm_from_climate_state() {
     }
     CHECK(MyNotify.count == 1 && MyNotify.last_value ==
           "WindowHeat command failed: not stopped by the car (the heater is still on)", "heater still on -> failed");
-    delete v;
-
-    // Seat heating: confirmed only with the seat bit and the heater state running.
-    g_metrics = MetricStore{};
-    MyNotify = OvmsNotify{};
-    v = new OvmsVehicleVWeGolf();
-    on = make_kcan_frame(v, BAP_STS_ID, {0x49, 0x58, 0x01});
-    CHECK(v->test_batctrl().SeatHeat(true, PO_SEAT_FL), "seat start accepted");
-    arm_record(v, 0x06, 0x00);
-    inject_arm_echo(v);
-    v->IncomingFrameCan3(&on);
-    inject_bap_status(v, F, climateOnly);
-    inject_bap_status(v, F, seatFl);
-    for (int i = 1; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
-    CHECK(MyNotify.count == 0, "seat heater running with its bit: confirmed");
-    delete v;
-}
-
-// Seat heating (test): window-heating pattern with the seat bits; no window bits.
-void test_seat_heat_sequence() {
-    printf("\ntest_seat_heat_sequence\n");
-    g_metrics = MetricStore{};
-    auto* v = new OvmsVehicleVWeGolf();
-
-    CHECK(v->test_batctrl().SeatHeat(true, bap::egolf::PO_SEAT_FRONT), "SeatHeat(front) accepted");
-    auto rec = arm_record(v, 0x86, 0x03);  // stray RR seat bit, windows stored
-    CHECK(rec.size() >= 20 && rec[0] == 0x34, "op 0x86 -> 0x34: FL + FR, on-battery, climate + RR cleared");
-    CHECK(rec.size() >= 20 && rec[1] == 0x00, "op2 window bits cleared");
-    inject_arm_echo(v);
-    CHECK(sent_trigger(kcan(v)), "seat heating triggers after the arm echo");
-    delete v;
-
-    g_metrics = MetricStore{};
-    v = new OvmsVehicleVWeGolf();
-    CHECK(v->test_batctrl().SeatHeat(true, bap::egolf::PO_SEAT_FR), "SeatHeat(fr) accepted");
-    rec = arm_record(v, 0x16, 0x00);
-    CHECK(rec.size() >= 20 && rec[0] == 0x24, "op 0x16 -> 0x24: FR only");
-    delete v;
-
-    g_metrics = MetricStore{};
-    v = new OvmsVehicleVWeGolf();
-    CHECK(!v->test_batctrl().SeatHeat(true, bap::egolf::PO_SEAT_RL), "rear seats refused (front only)");
-    delete v;
-
-    // `xvg seatheat clear`: profile-0 RMW that drops only the seat bits, no trigger.
-    g_metrics = MetricStore{};
-    v = new OvmsVehicleVWeGolf();
-    VWeGolfBatteryControl::ProfileEdit e;
-    e.fields = VWeGolfBatteryControl::ProfileEdit::F_SEATS;
-    e.seatHeaters = 0;
-    CHECK(v->test_batctrl().SetProfile(0, e), "SetProfile(0, seats 0) accepted");
-    rec = arm_record(v, 0x36, 0x01);
-    CHECK(rec.size() >= 20 && rec[0] == 0x06 && rec[1] == 0x01, "op 0x36 -> 0x06: seats cleared, rest kept");
-    CHECK(!sent_trigger(kcan(v)), "seat clear sends no trigger");
     delete v;
 }
 
@@ -2847,7 +2789,6 @@ void test_bat_ctrl_all() {
     test_start_refused();
     test_processing_holds_retry();
     test_heat_stop_when_idle();
-    test_seat_heat_sequence();
     test_busy_guard();
     test_arm_echo_wait();
     test_profile_read_wait();

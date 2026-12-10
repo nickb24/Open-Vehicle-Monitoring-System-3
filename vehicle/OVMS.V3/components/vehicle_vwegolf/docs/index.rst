@@ -130,7 +130,7 @@ Cabin Climate Control
   remote control: ``xvg windowheat on`` / ``off`` heats the windscreen and rear window, on its own or while
   climate is running. ``xvg windowheat on|off front`` or ``rear`` switches one window only (experimental; the
   car's own remote control always switches both)
-* Window and seat heating commands count as done only once the car reports the heater running (for ``off``: no
+* Window heating commands count as done only once the car reports the heater running (for ``off``: no
   longer running); otherwise they fail with "not started by the car". If the car starts only some of the
   requested heaters, an info notification names the ones it did not start
 * Every climate start clears any window heating option stored in the car. The former
@@ -141,8 +141,6 @@ Cabin Climate Control
 * The outside temperature ``v.e.temp`` comes from the outside sensor's unfiltered value while the car is switched off,
   and from the instrument cluster's filtered value (the one on the dashboard) while it is on, as in VW's own
   telematics unit
-* ``xvg seatheat on`` / ``off`` ``[front|fl|fr]`` is an experimental remote seat heating command. The seat setting
-  stays stored in the car until ``xvg seatheat clear``. On right-hand-drive cars ``fl`` is the passenger seat
 * The metrics ``xvg.v.env.heated_front_window`` and ``xvg.v.env.heated_rear_window`` show whether the car reports
   window heating running in a remote session (see `Climate and Charge Status`_)
 * The window heaters use additional energy, which reduces range when running on battery power
