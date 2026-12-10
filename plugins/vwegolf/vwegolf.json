@@ -1,11 +1,11 @@
 {
   "name": "vwegolf",
-  "title": "VW e-Golf: Climate & Heating",
-  "description": "Remote climate, window and seat heating controls plus a read-only vehicle status overview for the VW e-Golf (VWEG) vehicle module",
+  "title": "VW e-Golf: Dashboard",
+  "description": "Remote climate and window heating controls, battery health and a vehicle status overview for the VW e-Golf (VWEG) vehicle module",
   "group": "Vehicle",
   "info": "http://www.openvehicles.com/",
   "maintainer": "nickb24",
-  "version": "0.1",
+  "version": "0.2",
   "prerequisites": ["ovms>=3.3.001"],
   "elements": [
     {
@@ -13,7 +13,7 @@
     "name": "vwegolf-climate.htm",
     "path": "vwegolf-climate.htm",
     "page": "/plugins/vwegolf-climate",
-    "label": "Climate & Heating",
+    "label": "e-Golf Dashboard",
     "menu": "Vehicle",
     "auth": "Cookie"
     }
