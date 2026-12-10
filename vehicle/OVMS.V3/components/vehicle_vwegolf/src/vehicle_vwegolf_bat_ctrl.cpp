@@ -74,13 +74,6 @@ bool VWeGolfBatteryControl::WindowHeat(bool enable, uint8_t windows) {
     return Begin(BC_WINDOW_HEAT, enable, windows);
 }
 
-bool VWeGolfBatteryControl::SeatHeat(bool enable, uint8_t seats) {
-    seats &= bap::egolf::PO_SEAT_FRONT;  // the e-Golf has front seat heating only
-    if (seats == 0) return false;
-    if (Busy()) return RefuseBusy("Seat heating", "xvg.climate");
-    return Begin(BC_SEAT_HEAT, enable, seats);
-}
-
 bool VWeGolfBatteryControl::Charge(bool enable) {
     if (Busy()) return RefuseBusy("Charge", "xvg.charge");
     // Charge STOP is op-specific: it works only with profile 0 armed to charge (0x01), which clears
@@ -207,7 +200,6 @@ const char* VWeGolfBatteryControl::OpName() const {
         case BC_TIMER_SET:    return "SetTimer";
         case BC_TIMER_ENABLE: return "TimerEnable";
         case BC_WINDOW_HEAT:  return "WindowHeat";
-        case BC_SEAT_HEAT:    return "SeatHeat";
     }
     return "BatteryControl";
 }
@@ -225,8 +217,6 @@ bool VWeGolfBatteryControl::Begin(BcOp op, bool enable, uint16_t param) {
         ESP_LOGI(TAG, "BatteryControl SetTimer slot %u", m_timer_slot);
     else if (op == BC_TIMER_ENABLE)
         ESP_LOGI(TAG, "BatteryControl %s timer %u", enable ? "Enable" : "Disable", m_timer_slot);
-    else if (op == BC_SEAT_HEAT)
-        ESP_LOGI(TAG, "BatteryControl SeatHeat %s (seats 0x%02x)", enable ? "ON" : "OFF", (unsigned)param);
     else if (op == BC_WINDOW_HEAT)
         ESP_LOGI(TAG, "BatteryControl WindowHeat %s (windows 0x%02x)", enable ? "ON" : "OFF", (unsigned)param);
     else if (isTriggerOp())
@@ -291,8 +281,7 @@ vwegolf_nm::Reason VWeGolfBatteryControl::NmReason(BcOp op, bool enable) {
         case BC_TIMER_LIST:
         case BC_TIMER_SET:
         case BC_TIMER_ENABLE: return REASON_TIMERS;
-        case BC_WINDOW_HEAT:
-        case BC_SEAT_HEAT:    return enable ? REASON_START_HEATING : REASON_STOP_HEATING;
+        case BC_WINDOW_HEAT:  return enable ? REASON_START_HEATING : REASON_STOP_HEATING;
     }
     return REASON_STATUS;
 }
@@ -381,7 +370,7 @@ void VWeGolfBatteryControl::Ticker1(bool bus_alive) {
                 // auto-apply past its re-trigger) is waiting on the 49 58 -> re-fire the trigger. Never
                 // re-arm a climate/charge start (that resets the BCU's spin-up). A trigger the BCU
                 // answers with Processing (39 58) is not re-sent: each Processing restarts this backstop.
-                // Nor is a seat / window heating trigger the BCU has answered: it now waits for the
+                // Nor is a window heating trigger the BCU has answered: it now waits for the
                 // heater state, and every trigger is another start attempt.
                 if (isTimerOp()) {
                     if (m_timer_write_record) SendTimerRecord();
@@ -429,11 +418,10 @@ void VWeGolfBatteryControl::Ticker1(bool bus_alive) {
                      (isCliOp() || m_op == BC_SET_CURRENT) ? "" : (m_enable ? "ON" : "OFF"));
             if (isHeatOp() && m_enable && m_heat_missing) {
                 // Only some of the requested heaters started (e.g. the car drops the windscreen).
-                char on[96], off[96], msg[224];
+                char on[96], off[96], msg[256];
                 bap::egolf::climateHeaterNames(HeatBits() & (uint8_t)~m_heat_missing, on, sizeof(on));
                 bap::egolf::climateHeaterNames(m_heat_missing, off, sizeof(off));
-                snprintf(msg, sizeof(msg), "%s on: %s; not started by the car: %s",
-                         m_op == BC_WINDOW_HEAT ? "Window heating" : "Seat heating", on, off);
+                snprintf(msg, sizeof(msg), "Window heating on: %s; not started by the car: %s", on, off);
                 ESP_LOGW(TAG, "%s", msg);
                 MyNotify.NotifyString("info", "xvg.climate", msg);
             }
@@ -597,7 +585,7 @@ void VWeGolfBatteryControl::IncomingBapStatus(const CAN_frame_t* p_frame) {
         // write echo instead (array handler below). Match the flag to the request.
         const bool started_op = isTriggerOp() || (m_op == BC_SET_CURRENT && m_apply);
         if (isHeatOp() && m_phase == CP_CONFIRM && (el.body[0] != 0) == m_enable) {
-            // Seat / window heating: the echo only shows that the trigger arrived (no re-send); the
+            // Window heating: the echo only shows that the trigger arrived (no re-send); the
             // heater state in ClimateState confirms it (HeatConfirmMaybe).
             m_trigger_answered = true;
         } else if (started_op && m_phase == CP_CONFIRM && (el.body[0] != 0) == m_enable) {
@@ -776,7 +764,7 @@ void VWeGolfBatteryControl::IncomingBapStatus(const CAN_frame_t* p_frame) {
                     if (m_profile0.temperatureRaw != 0xFF)  // 0xFF = unset/padding
                         StandardMetrics.ms_v_env_cabinsetpoint->SetValue(
                             bap::egolf::rawToTemp(m_profile0.temperatureRaw), Celcius);
-                    // Seat / window heating STOP while the BCU reports that heating isn't running: done,
+                    // Window heating STOP while the BCU reports that heating isn't running: done,
                     // with no arm and no trigger. A stop for an idle heater left the BCU in Processing with
                     // no Result for 25 s [WIRE]; the OCU checks heaterState first
                     // and finishes the same way. Needs a fresh ClimateState (the wake GetAll, which arrives
@@ -1020,8 +1008,6 @@ uint8_t VWeGolfBatteryControl::HeatBits() const {
     if (m_op == BC_WINDOW_HEAT)
         return (uint8_t)(((m_param & PO2_WINDOW_HEATER_FRONT) ? CH_WINDOW_FRONT : 0) |
                          ((m_param & PO2_WINDOW_HEATER_REAR) ? CH_WINDOW_REAR : 0));
-    if (m_op == BC_SEAT_HEAT)
-        return (uint8_t)(((m_param & PO_SEAT_FL) ? CH_SEAT_FL : 0) | ((m_param & PO_SEAT_FR) ? CH_SEAT_FR : 0));
     return 0;
 }
 
@@ -1212,7 +1198,7 @@ bool VWeGolfBatteryControl::BapClimateAuthoritative() const {
 }
 
 bool VWeGolfBatteryControl::HeaterAlreadyOff() const {
-    return (m_op == BC_WINDOW_HEAT || m_op == BC_SEAT_HEAT) && !m_enable &&
+    return m_op == BC_WINDOW_HEAT && !m_enable &&
            m_hs_state != 0xFF && m_cs_age <= kClimateFreshSecs && m_hs_state != bap::egolf::CS_RUNNING;
 }
 
@@ -1394,13 +1380,13 @@ bool VWeGolfBatteryControl::SendArm() {
     // climateWithoutExternalSupply "Climatise on battery power" bit is preserved except where a
     // command must own it, below). Re-encoding the car's own bytes means no other stored setting
     // can be clobbered.
-    //   BC_CLIMATE / BC_CHARGE / BC_WINDOW_HEAT / BC_SEAT_HEAT: set the operation bits so the
+    //   BC_CLIMATE / BC_CHARGE / BC_WINDOW_HEAT: set the operation bits so the
     //     immediate trigger runs a KNOWN op, like the OCU's setOperation(charge, clima, whFront,
     //     whRear): exactly one of cabin climate, window heating or charge is armed, and the window
     //     heater bits (operation2) are cleared for everything but window heating. The OCU never sends
     //     climate and window heating in one write; combined, the car treats the window bit as an
-    //     automatic sub-option and drops it above 4 °C. Seat bits are kept as stored (the OCU keeps
-    //     them too), except by BC_SEAT_HEAT, which owns them.
+    //     automatic sub-option and drops it above 4 °C. Seat bits (PO_SEAT_*) are kept as stored, as
+    //     the OCU does; this module never writes them.
     //   BC_SET_CURRENT: change ONLY maxCurrent; op is left as-is (this is a settings edit, not a
     //     start) — no trigger follows.
     // Emits "29 59 <3x-txn> 00 00 01 <full RA0 record>" (asgId 3 = OVMS; recordAddr 0 = RA0;
@@ -1443,12 +1429,6 @@ bool VWeGolfBatteryControl::SendArm() {
             // own arm, one = TEST. The window bits are replaced, other op2 bits and the seat bits kept.
             p.operation = (uint8_t)((p.operation | PO_ALLOW_BATTERY) & ~(PO_CHARGING | PO_CLIMATE));
             p.operation2 = (uint8_t)((p.operation2 & ~kWindowBits) | (m_param & kWindowBits));
-            break;
-        case BC_SEAT_HEAT:
-            // TEST: the window-heating pattern with the requested seat bits instead of the window bits.
-            p.operation = (uint8_t)(((p.operation & ~PO_SEAT_MASK) | (m_param & PO_SEAT_MASK) |
-                                     PO_ALLOW_BATTERY) & ~(PO_CHARGING | PO_CLIMATE));
-            p.operation2 &= (uint8_t)~kWindowBits;
             break;
         case BC_LIST:
         case BC_PROFILE_SET:
@@ -1557,11 +1537,6 @@ bool VWeGolfBatteryControl::SendProfileSetWrite() {
         // profile already carries (e.g. PO_ALLOW_BATTERY / operation2) — RMW, don't clobber.
         p.operation = (uint8_t)((p.operation & ~(bap::egolf::PO_CHARGING | bap::egolf::PO_CLIMATE)) |
                                 (e.operation & (bap::egolf::PO_CHARGING | bap::egolf::PO_CLIMATE)));
-
-    // Replace ONLY the four seat-heater bits of operation; keep every other bit (RMW).
-    if (e.fields & ProfileEdit::F_SEATS)
-        p.operation = (uint8_t)((p.operation & ~bap::egolf::PO_SEAT_MASK) |
-                                (e.seatHeaters & bap::egolf::PO_SEAT_MASK));
 
     // ⚠ HARD SAFETY CLAMP (see kMaxCurrentHardLimit): NEVER write a maxCurrent above 0x20 — a higher
     // value bricks the car's charging until a factory reset. Guards both an F_CURRENT value and a

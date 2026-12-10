@@ -91,12 +91,13 @@ enum ProfileOperation : uint8_t {
   // Upper bits per the MIB2 firmware (org.dsi.ifc.carhybrid.BatteryControlProfileOperation field
   // order: charge, climate, climateWithoutExternalSupply, autoDefrost, seatHeaterFrontLeft,
   // seatHeaterFrontRight, seatHeaterRearLeft, seatHeaterRearRight). The OCU's setOperation() keeps
-  // them as stored. [FW, not yet WIRE-confirmed]
-  PO_AUTO_DEFROST  = 0x08,  // automatic defrost (never set by this module)
+  // them as stored, and so does this module: it never writes them. Seat bits written to profile 0
+  // were stored but did not start the seat heaters on the car. [FW]
+  PO_AUTO_DEFROST  = 0x08,  // automatic defrost
   PO_SEAT_FL       = 0x10,  // seat heater front left
   PO_SEAT_FR       = 0x20,  // seat heater front right
-  PO_SEAT_RL       = 0x40,  // seat heater rear left   (protocol only; never sent by this module)
-  PO_SEAT_RR       = 0x80,  // seat heater rear right  (protocol only; never sent by this module)
+  PO_SEAT_RL       = 0x40,  // seat heater rear left
+  PO_SEAT_RR       = 0x80,  // seat heater rear right
   PO_SEAT_MASK     = 0xF0,
   PO_SEAT_FRONT    = PO_SEAT_FL | PO_SEAT_FR,
 };

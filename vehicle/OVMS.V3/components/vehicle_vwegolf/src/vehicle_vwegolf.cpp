@@ -108,10 +108,9 @@ OvmsVehicleVWeGolf::OvmsVehicleVWeGolf() {
     cmd_vweg->RegisterCommand("fold_mirrors", "Fold mirrors in",
                               [this](...) { CommandMirrorFoldIn(); });
 
-    // Remote window / seat heating, separate from cabin climate (`climatecontrol on|off`), the way the
-    // OCU runs them: each arms profile 0 for its own heaters and fires the same immediate trigger.
-    // TEST: window heating (both) follows the OCU firmware; front / rear alone and seat heating are
-    // experiments.
+    // Remote window heating, separate from cabin climate (`climatecontrol on|off`), the way the OCU
+    // runs it: it arms profile 0 for the window heaters and fires the same immediate trigger.
+    // Both windows follows the OCU firmware; front / rear alone is an experiment.
     OvmsCommand* cmd_wh = cmd_vweg->RegisterCommand("windowheat", "Remote window heating");
     cmd_wh->RegisterCommand("on", "Start window heating",
                             [this](int, OvmsWriter* writer, OvmsCommand*, int argc, const char* const* argv) {
@@ -123,21 +122,6 @@ OvmsVehicleVWeGolf::OvmsVehicleVWeGolf() {
                                 CommandWindowHeat(writer, false, argc, argv);
                             },
                             "[both|front|rear]", 0, 1);
-    OvmsCommand* cmd_sh = cmd_vweg->RegisterCommand("seatheat", "Remote seat heating (test)");
-    cmd_sh->RegisterCommand("on", "Start seat heating",
-                            [this](int, OvmsWriter* writer, OvmsCommand*, int argc, const char* const* argv) {
-                                CommandSeatHeat(writer, true, argc, argv);
-                            },
-                            "[front|fl|fr]", 0, 1);
-    cmd_sh->RegisterCommand("off", "Stop seat heating",
-                            [this](int, OvmsWriter* writer, OvmsCommand*, int argc, const char* const* argv) {
-                                CommandSeatHeat(writer, false, argc, argv);
-                            },
-                            "[front|fl|fr]", 0, 1);
-    cmd_sh->RegisterCommand("clear", "Clear the seat heating bits stored in profile 0 (no start/stop)",
-                            [this](int, OvmsWriter* writer, OvmsCommand*, int, const char* const*) {
-                                CommandSeatHeatClear(writer);
-                            });
 
     // Charge-profile / departure-timer management. `xvg charge profile list` dumps the car's charge
     // profiles ("charge locations"); `xvg charge timer ...` lists and sets the 4 departure timers.
@@ -1529,8 +1513,8 @@ void OvmsVehicleVWeGolf::CommandListProfiles(OvmsWriter* writer) {
     bap::egolf::Profile profs[VWeGolfBatteryControl::kMaxProfiles];
     uint8_t n = m_batctrl.GetProfiles(profs, VWeGolfBatteryControl::kMaxProfiles);
     writer->printf("Charge profiles (%u):\n", (unsigned)n);
-    // Flags column is wide enough for "chg cli bat fw rw"; Seats lists the seat heater bits.
-    writer->printf("  #  %-16s  Op    %-17s  %-5s  MaxA  MinSoC  TgtSoC  Temp\n", "Name", "Flags", "Seats");
+    // Flags column is wide enough for "chg cli bat fw rw".
+    writer->printf("  #  %-16s  Op    %-17s  MaxA  MinSoC  TgtSoC  Temp\n", "Name", "Flags");
     for (uint8_t i = 0; i < n; i++) {
         const bap::egolf::Profile& p = profs[i];
         // Operation flags — the WIRE-confirmed bits: charge / climate / climatise-on-battery, plus the
@@ -1545,17 +1529,6 @@ void OvmsVehicleVWeGolf::CommandListProfiles(OvmsWriter* writer) {
         if (fl > 0) flags[fl - 1] = '\0';  // drop the trailing space
         if (flags[0] == '\0') { flags[0] = '-'; flags[1] = '\0'; }
 
-        // Seat heater bits (operation upper nibble, firmware-derived), so a seat-heating arm can be
-        // checked. Rear bits are never sent, but are shown if the car reports them.
-        char seats[16];
-        int sl = snprintf(seats, sizeof(seats), "%s%s%s%s",
-                          (p.operation & bap::egolf::PO_SEAT_FL) ? "FL " : "",
-                          (p.operation & bap::egolf::PO_SEAT_FR) ? "FR " : "",
-                          (p.operation & bap::egolf::PO_SEAT_RL) ? "RL " : "",
-                          (p.operation & bap::egolf::PO_SEAT_RR) ? "RR " : "");
-        if (sl > 0) seats[sl - 1] = '\0';
-        if (seats[0] == '\0') { seats[0] = '-'; seats[1] = '\0'; }
-
         // A 0 byte = "not set for this profile". minChargeLevel (MinSoC) is meaningful on the global
         // profile 0; targetChargeLevel (TgtSoC) on the charge locations 1-3 — the raw bytes reproduce
         // that split, so both columns are shown and the inapplicable one reads '-'.
@@ -1568,9 +1541,9 @@ void OvmsVehicleVWeGolf::CommandListProfiles(OvmsWriter* writer) {
             snprintf(temp, sizeof(temp), "%.1fC", bap::egolf::rawToTemp(p.temperatureRaw));
         else snprintf(temp, sizeof(temp), "-");
 
-        writer->printf("  %u  %-16s  0x%02x  %-17s  %-5s  %-4s  %-6s  %-6s  %s\n",
+        writer->printf("  %u  %-16s  0x%02x  %-17s  %-4s  %-6s  %-6s  %s\n",
                        (unsigned)p.position, p.name[0] ? p.name : "(unnamed)", p.operation, flags,
-                       seats, maxc, minc, tgtc, temp);
+                       maxc, minc, tgtc, temp);
     }
 }
 
@@ -1770,7 +1743,7 @@ void OvmsVehicleVWeGolf::CommandSetProfile(OvmsWriter* writer, int argc, const c
 }
 
 // ---------------------------------------------------------------------------
-// Window / seat heating CLI (xvg windowheat / xvg seatheat)
+// Window heating CLI (xvg windowheat)
 // ---------------------------------------------------------------------------
 
 // Window argument: "both" (default) | "front" | "rear" -> PO2_WINDOW_HEATER_* bits, or 0 if unrecognized.
@@ -1795,42 +1768,6 @@ void OvmsVehicleVWeGolf::CommandWindowHeat(OvmsWriter* writer, bool enable, int 
     writer->printf("Window heating %s (%s) requested (waking vehicle).\n", enable ? "start" : "stop",
                    windows == bap::egolf::PO2_WINDOW_HEATER_FRONT ? "front"
                    : windows == bap::egolf::PO2_WINDOW_HEATER_REAR ? "rear" : "both");
-}
-
-// Seat argument: "front" (default) | "fl" | "fr" -> PO_SEAT_* bits, or 0 if unrecognized.
-static uint8_t vwe_parse_seat(int argc, const char* const* argv) {
-    if (argc < 1 || vwe_ciequal(argv[0], "front") || vwe_ciequal(argv[0], "both"))
-        return bap::egolf::PO_SEAT_FRONT;
-    if (vwe_ciequal(argv[0], "fl")) return bap::egolf::PO_SEAT_FL;
-    if (vwe_ciequal(argv[0], "fr")) return bap::egolf::PO_SEAT_FR;
-    return 0;
-}
-
-void OvmsVehicleVWeGolf::CommandSeatHeat(OvmsWriter* writer, bool enable, int argc, const char* const* argv) {
-    uint8_t seats = vwe_parse_seat(argc, argv);
-    if (seats == 0) { writer->puts("Seats: front | fl | fr  (on RHD cars fl is the passenger seat)."); return; }
-    if (!m_batctrl.SeatHeat(enable, seats)) {
-        writer->puts("Seat heating refused — another command is in progress. Try again.");
-        return;
-    }
-    writer->printf("Seat heating %s (%s) requested (waking vehicle).\n", enable ? "start" : "stop",
-                   seats == bap::egolf::PO_SEAT_FRONT ? "front" : seats == bap::egolf::PO_SEAT_FL ? "fl" : "fr");
-    writer->puts("The seat bits stay stored in profile 0; 'xvg seatheat clear' removes them.");
-}
-
-void OvmsVehicleVWeGolf::CommandSeatHeatClear(OvmsWriter* writer) {
-    // Profile-0 RMW that clears only the seat bits, with no trigger: climate and window heating keep
-    // stored seat bits (as the OCU does), so this is the way to stop them riding along.
-    VWeGolfBatteryControl::ProfileEdit edit;
-    edit.fields = VWeGolfBatteryControl::ProfileEdit::F_SEATS;
-    edit.seatHeaters = 0;
-    if (!m_batctrl.SetProfile(0, edit)) {
-        writer->puts("Profile write unavailable — another command is in progress. Try again.");
-        return;
-    }
-    writer->puts("Clearing the seat heating bits of profile 0 (waking vehicle)...");
-    if (!PollBatCtrlResult(writer)) return;
-    writer->puts("Seat heating bits cleared.");
 }
 
 void OvmsVehicleVWeGolf::CommandListTimers(OvmsWriter* writer) {

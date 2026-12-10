@@ -105,9 +105,6 @@ class VWeGolfBatteryControl {
     // starts only that heater, and whether OFF stops only that one (the BCU has a single seat/window
     // heater state), is unknown.
     bool WindowHeat(bool enable, uint8_t windows);
-    // Seat heating, TEST: same sequence with the seat bits PO_SEAT_* (seats = PO_SEAT_FL / FR mask) and
-    // no window bits. The OCU never sets seat bits, so whether the BCU honours them is unknown.
-    bool SeatHeat(bool enable, uint8_t seats);
     bool Charge(bool enable);              // remote charge start / stop  (on-car validated on a 2020 e-Golf.
                                            // The immediate charge trigger has no factory reference — the
                                            // car's own UI only edits timers. Gated no-arm->no-trigger like
@@ -135,8 +132,8 @@ class VWeGolfBatteryControl {
     // One profile-field edit for SetProfile(): a bitmask of the fields to change plus their new values.
     // The RMW reads the whole record back and overwrites ONLY the flagged fields, so every unmodeled
     // byte and the name are preserved verbatim. Which fields apply is per-profile and enforced by the
-    // CLI (profile 0 = current/minSoC/temp; charge locations 1-3 = flags/current/targetSoC; seats =
-    // `xvg seatheat clear` only); this struct itself just carries whatever the caller flagged.
+    // CLI (profile 0 = current/minSoC/temp; charge locations 1-3 = flags/current/targetSoC); this struct
+    // itself just carries whatever the caller flagged.
     struct ProfileEdit {
         enum Field : uint8_t {
             F_CURRENT = 0x01,  // maxCurrent (amps; hard-clamped <= 0x20 on write)
@@ -144,7 +141,6 @@ class VWeGolfBatteryControl {
             F_TGTSOC  = 0x04,  // targetChargeLevel % (charge locations only)
             F_TEMP    = 0x08,  // temperatureRaw     (profile 0 "Optionen" only)
             F_OP      = 0x10,  // operation charge/climate bits (charge locations only)
-            F_SEATS   = 0x20,  // operation seat-heater bits PO_SEAT_* (profile 0, `xvg seatheat clear`)
         };
         uint8_t fields = 0;               // OR of Field bits actually being written
         uint8_t maxCurrent = 0;
@@ -152,7 +148,6 @@ class VWeGolfBatteryControl {
         uint8_t targetChargeLevel = 0;
         uint8_t temperatureRaw = 0;
         uint8_t operation = 0;            // desired PO_CHARGING/PO_CLIMATE bits (with F_OP)
-        uint8_t seatHeaters = 0;          // desired PO_SEAT_* bits (with F_SEATS); 0 = all seats off
     };
 
     // Write one or more fields of charge profile `pos` (0 = global "Optionen", 1.. = charge locations)
@@ -235,12 +230,11 @@ class VWeGolfBatteryControl {
         BC_TIMER_SET,     // write one timer record (29 5x on 0x17332501) + RMW-enable it; confirm on echo
         BC_TIMER_ENABLE,  // RMW the TimerState enable mask only (enable/disable a slot); confirm on echo
         BC_WINDOW_HEAT,   // arm op 0x04 / op2 windows (m_param) -> trigger start/stop; confirm 49 58 (no hvac)
-        BC_SEAT_HEAT,     // arm op 0x04 | seats (m_param) / op2 0 -> trigger start/stop; confirm 49 58
     };
 
     // Shared entry: reset command state, select the op, kick the wake. enable = on/off for
     // climate/charge/heat (ignored/true for set-current); param = clamped amps for BC_SET_CURRENT, the
-    // PO_SEAT_* mask for BC_SEAT_HEAT.
+    // PO2_WINDOW_HEATER_* mask for BC_WINDOW_HEAT.
     bool Begin(BcOp op, bool enable, uint16_t param);
     // Name of the in-flight op, for log lines and notifications.
     const char* OpName() const;
@@ -249,14 +243,14 @@ class VWeGolfBatteryControl {
     // Refuse a remote command (climate / charge / heat) while another is in flight: log + notify.
     bool RefuseBusy(const char* what, const char* channel);
     // Ops that arm profile 0 and fire the OperationMode trigger. Climate and charge are confirmed by the
-    // 49 58 echo; seat / window heating by the ClimateState heater state (see HeatConfirmMaybe).
+    // 49 58 echo; window heating by the ClimateState heater state (see HeatConfirmMaybe).
     bool isTriggerOp() const {
-        return m_op == BC_CLIMATE || m_op == BC_CHARGE || m_op == BC_WINDOW_HEAT || m_op == BC_SEAT_HEAT;
+        return m_op == BC_CLIMATE || m_op == BC_CHARGE || m_op == BC_WINDOW_HEAT;
     }
-    bool isHeatOp() const { return m_op == BC_WINDOW_HEAT || m_op == BC_SEAT_HEAT; }
-    // Seat / window heating: the ClimateState heater bits (byte 6) of the heaters the command asks for.
+    bool isHeatOp() const { return m_op == BC_WINDOW_HEAT; }
+    // Window heating: the ClimateState heater bits (byte 6) of the windows the command asks for.
     uint8_t HeatBits() const;
-    // Seat / window heating in CP_CONFIRM, on each ClimateState: confirm a start once the seat / window
+    // Window heating in CP_CONFIRM, on each ClimateState: confirm a start once the BCU's seat / window
     // heater state runs with at least one requested heater on, a stop once none of them runs any more.
     // The 49 58 echo can't confirm these: during climate the BCU answered a windscreen start with 01 at
     // once although no heater came on. The OCU confirms them from the heater state too.
@@ -271,7 +265,7 @@ class VWeGolfBatteryControl {
         CP_PROFILE,    // ON: requested the profile array, waiting to read + arm profile 0
         CP_ARM_WAIT,   // arm write sent, waiting for its "49 59 bx" echo BEFORE the trigger — else the
                        // trigger races the (multi-frame) write and runs the STALE profile-0 op
-        CP_CONFIRM,    // trigger sent, waiting for the BCU's "49 58 <flag>" confirmation (seat / window
+        CP_CONFIRM,    // trigger sent, waiting for the BCU's "49 58 <flag>" confirmation (window
                        // heating: for the heater state in ClimateState)
         CP_DONE,       // confirmed; NM bridge releasing
     };
@@ -327,7 +321,7 @@ class VWeGolfBatteryControl {
     // Whether the BCU's ClimateState currently owns v.e.hvac (fresh, and describing a BCU climate
     // session rather than "ignition on" / "init"); otherwise the clima ECU's 0x5EA bit decides.
     bool BapClimateAuthoritative() const;
-    // A seat / window heating STOP with a fresh ClimateState whose heater state is not running: there is
+    // A window heating STOP with a fresh ClimateState whose heater state is not running: there is
     // nothing to stop (the OCU finishes such a stop without arming or triggering).
     bool HeaterAlreadyOff() const;
     // If BC_TIMER_LIST and the cache holds the mask + every slot, publish it (instant list). CP_PROFILE only.
@@ -438,7 +432,7 @@ class VWeGolfBatteryControl {
 
     ClimatePhase m_phase       = CP_IDLE;
     BcOp    m_op            = BC_CLIMATE;  // which operation the in-flight command performs
-    uint8_t m_param         = 0;      // BC_SET_CURRENT: clamped amps; BC_SEAT_HEAT: PO_SEAT_* mask
+    uint8_t m_param         = 0;      // BC_SET_CURRENT: clamped amps; BC_WINDOW_HEAT: window mask
     uint8_t m_armed_op      = 0;      // operation / operation2 profile 0 holds after SendArm() (written
     uint8_t m_armed_op2     = 0;      // or already there), for LogArmedProfile()
     bool    m_enable        = false;  // requested on/off for the in-flight command
@@ -450,8 +444,8 @@ class VWeGolfBatteryControl {
     bool    m_confirmed     = false;  // command done (49 58 echo, write echo, or the heater state for heating)
     bool    m_processing    = false;  // BCU sent Processing "39 58" for our trigger (CP_CONFIRM)
     bool    m_refused       = false;  // a START was processed and then reported failed (49 58 00)
-    bool    m_trigger_answered = false;  // seat / window heating: the BCU answered the trigger (49 58 <flag>)
-    uint8_t m_heat_missing  = 0;      // seat / window heating start: requested heater bits not started
+    bool    m_trigger_answered = false;  // window heating: the BCU answered the trigger (49 58 <flag>)
+    uint8_t m_heat_missing  = 0;      // window heating start: requested heater bits not started
     bool    m_error         = false;  // BCU returned a BAP ERROR response to the request
     int16_t m_error_code    = -1;     // that error's code (first body byte), -1 = none sent
     bool    m_tx_fail       = false;  // a CAN write failed and the BCU was never heard
