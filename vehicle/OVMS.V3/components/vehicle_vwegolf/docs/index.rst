@@ -207,5 +207,6 @@ Metric                              Meaning
   only if it does not run again within 15 s, and not when the driver switches the car on or opens it);
   ``xvg.charge`` when charging is aborted or the charge port lock reports an error
 * When the battery control unit rejects a command, the failure alert and the command's output give the car's
-  error code. Codes seen on the car also get a name: "start refused (error 0x42)" was sent for a charge start
-  while the car was unplugged. Any other code reads "unknown error (error 0xNN)"
+  error code. Codes seen on the car also get a name: "start refused, charge plug not locked (error 0x42)" was
+  sent for a charge start with the charge cable unplugged, and with it plugged in but not locked. Any other code
+  reads "unknown error (error 0xNN)"
