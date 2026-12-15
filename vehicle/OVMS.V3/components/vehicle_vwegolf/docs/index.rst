@@ -72,7 +72,7 @@ Cabin Pre-heat/cool Control Yes
 GPS Location                Yes (decoded from KCAN frame 0x486)
 Speed Display               Yes
 Temperature Display         Yes (see list of metrics below)
-BMS v+t Display             No
+BMS v+t Display             Yes, with the OBD diagnostics, while charging (see below)
 TPMS Display                No
 Charge Status Display       Yes
 Charge Interruption Alerts  No
@@ -136,31 +136,270 @@ Metric                      Meaning
 OBD Diagnostics (optional)
 --------------------------
 
-OVMS can read values from the car's control units over the diagnostic CAN (the bus of the OBD socket), with
-read-only requests (UDS ReadDataByIdentifier). It never writes, codes, adapts or clears fault codes. So far it
-reads the battery management mode.
+OVMS can read battery and charging values from the car's control units over the diagnostic CAN bus (the bus of the
+OBD socket). It only reads: it never writes, codes, adapts or clears fault codes.
 
 * Off by default. To enable: ``config set xvg obd.enable yes``
 * Needs the diagnostic CAN of the J533 gateway connected to the OVMS can1 (DB9 pin 7 CAN-H, pin 2 CAN-L)
-* OVMS switches can1 on only while the car is charging or switched on (``xvg.v.state`` ``charging`` / ``on``) and
-  off again afterwards. It never wakes the car for this
-* Requests are sent only while the car's buses and the gateway are active
-* A tester at the OBD socket (OBD dongle, VCDS, a workshop's ODIS) shares the diagnostic CAN with OVMS. OVMS stops
-  its requests while it sees one, until 10 minutes after the tester's last request. ``xvg obd pause`` stops them
-  until ``xvg obd resume``, a module restart or a vehicle module reload
+* OVMS reads automatically only while the car is charging. It reads nothing on its own while you drive (only if you
+  run one of the read commands below), and it never wakes the car by itself. It switches can1 on for the reading
+  and off again afterwards
+* You can also read on request (see `Commands`_); only the ``wake`` option wakes a sleeping car
+* A tester at the OBD socket (OBD dongle, VCDS, OBDeleven, a workshop's ODIS) shares the bus with OVMS. OVMS stops its
+  requests while it sees one, until 10 minutes after the tester's last request
 * Before you send diagnostic requests yourself on can1 (e.g. ``obdii can1 request ...`` in the OVMS shell), run
-  ``xvg obd pause``, and ``xvg obd resume`` afterwards. Replies from other control units pause the reading for
-  10 minutes anyway, but replies from the battery controller (0x7E5 / 0x7ED) do not, and OVMS could take one for its
-  own reading
-* If can1 reports errors (error-passive), OVMS stops can1 until the car has been asleep
-* ``xvg obd status`` shows whether OVMS reads, and if not, why
+  ``xvg obd pause``, and ``xvg obd resume`` afterwards
+* If can1 reports errors, OVMS stops using it until the car has been asleep
 
-=========================== ==========================================================================
-Metric                      Meaning
-=========================== ==========================================================================
-``xvg.b.bms.mode``          Battery management mode, read every 60 s: 0 standby, 1 HV active, 2 balancing,
-                            3 / 4 external charging, 5 error, 6 DC charging, 7 initializing (-1 = not read yet)
-=========================== ==========================================================================
+While the car charges, OVMS reads:
+
+================================================ ======================================================
+When                                             What
+================================================ ======================================================
+Every minute                                     Battery management mode and the energy into the
+                                                 battery; on AC also the charging values (mains side)
+5 minutes into a charge, at most every 12 hours  Battery health, lifetime counters, parked time,
+                                                 capacity history, insulation and current limits
+5 minutes into a charge, then every 10 minutes   All cell voltages and module temperatures
+================================================ ======================================================
+
+Commands
+^^^^^^^^
+
+============================== ==========================================================================
+Command                        What it does
+============================== ==========================================================================
+``xvg obd status``             Whether OVMS reads, and if not, why; the latest values and the last read
+``xvg obd read``               Reads the battery data now: battery health, counters, parked time, history,
+                               insulation, current limits and cells. The car must be charging, switched on
+                               or awake
+``xvg obd read wake``          The same, and wakes a sleeping car for it. The car is held awake until the
+                               reading is done (at most a minute) and then left to sleep again. At most once
+                               every 15 minutes, and not while the 12V battery alert is on
+``xvg obd ident [wake]``       Reads the part numbers of the control units (see `Control Unit
+                               Identification`_)
+``xvg obd pause`` / ``resume`` Stops / resumes all requests. A pause lasts until ``resume``, a module
+                               restart or a vehicle module reload
+============================== ==========================================================================
+
+The result of a read appears after a few seconds in the log and in ``xvg obd status`` ("Read (command)").
+
+Battery Health
+^^^^^^^^^^^^^^
+
+=============================== =========================================================================
+Metric                          Meaning
+=============================== =========================================================================
+``v.b.soh``                     State of health in %: the precise value while it is at most 6 months old,
+                                else the estimate
+``v.b.cac``                     Battery capacity in Ah (new: 75 Ah for the 190, 111 Ah for the 300)
+``xvg.b.soh.vw``                Estimated state of health: capacity / capacity when new
+``xvg.b.soh.precise``           Precise state of health from the last measurement (see below)
+``xvg.b.soh.precise.date``      Date it was read
+``xvg.b.soh.source``            Which value ``v.b.soh`` shows, and why
+``xvg.b.c.cap``                 Capacity of each of the 88 cell groups in Ah
+``xvg.b.c.soh``                 The same in % of the capacity when new
+=============================== =========================================================================
+
+* The state of health needs the battery variant (see `Battery Variant`_). While it is unknown, only the capacities
+  are shown
+* The precise value only exists after a measurement procedure, see `Getting the Precise State of Health`_. It stays
+  shown with its date until a newer one is read
+* A failed automatic read is tried once more 10 minutes later in the same charge
+
+OVMS stores a few values in the ``xvg`` config: the detected battery variant, the last precise state of health, the
+time of the last read and a short car identifier from the VIN. When the module is moved to another car, these are
+cleared as soon as it sees the new car's VIN.
+
+Getting the Precise State of Health
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The battery management system provides the precise state of health only after a full charge from a nearly empty
+battery, with a rest before and after it. These steps follow VW's preparation for its dealer tests "Battery Health
+Quicktest" and "Battery Health Status" (supplementary information to service bulletin 2071535):
+
+1. The battery must be warmer than 10 °C (outside temperature above 5 °C)
+2. Drive until the charge level is as low as possible, ideally below 5 % (VW asks for below 10 %)
+3. Lock the car and wait 60 minutes, with the key at least 20 yards (about 18 m) away from the car
+4. Charge in one go, without interrupting the charge, ideally to 100 % (VW asks for at least 90 %)
+5. Lock the car and wait 60 minutes again, with the key away
+6. Read the value with ``xvg obd read wake``
+
+* The value is shown in ``xvg.b.soh.precise`` with its date, and ``v.b.soh`` shows it for 6 months (after that,
+  the estimate again). The battery management system drops the value again later, so read it soon after the
+  procedure; OVMS keeps the last one
+* If ``xvg obd status`` still shows "Precise SOH: no value read yet", the conditions were not met. After a long time
+  without such a charge, it may take two or three rounds
+* Don't wake the car during the two waits: no remote climate, charge commands or ``xvg obd read wake``. OVMS itself
+  does not wake the car
+
+Lifetime Counters
+^^^^^^^^^^^^^^^^^
+
+These counters come with the battery health read and are kept over a module restart.
+
+========================================== =================================================================
+Metric                                     Meaning
+========================================== =================================================================
+``v.b.energy.recd.total``                  Energy into the battery since new, in kWh (charging and
+                                           recuperation)
+``v.b.energy.used.total``                  Energy out of the battery since new, in kWh
+``v.b.coulomb.recd.total``                 Charge into the battery since new, in Ah
+``v.b.coulomb.used.total``                 Charge out of the battery since new, in Ah
+``xvg.b.cycles``                           Full charge cycles: energy out of the battery / battery size in
+                                           kWh (24.2 for the 190, 35.8 for the 300)
+``xvg.b.consumption.avg``                  Average consumption since new in kWh/100 km: energy out of the
+                                           battery, less what recuperation put back, per km driven. It
+                                           includes heating and all other use, but no charging losses
+``xvg.b.energy.share.regen``               Share of the energy into the battery from recuperation, in %
+``xvg.b.energy.share.ac`` / ``.ccs``       The same from AC and from DC (CCS) charging
+``xvg.b.time.charged.ac`` / ``.dc``        Hours of AC and of DC charging since new
+``xvg.b.contactor.hv`` / ``.ccs``          How often the main contactors and the DC charging contactors have
+                                           switched
+========================================== =================================================================
+
+While the car charges, the energy totals are updated every minute.
+
+Charging Values
+^^^^^^^^^^^^^^^
+
+While the car charges on AC, OVMS reads the charger every minute and shows the mains side:
+
+=============================================== ============================================================
+Metric                                          Meaning
+=============================================== ============================================================
+``v.c.voltage`` / ``current`` / ``power``       Mains voltage, current and power (with two phases, the
+                                                current is the sum of both)
+``xvg.c.ac.u1`` / ``u2`` / ``i1`` / ``i2``      Voltage and current per phase
+``xvg.c.ac.p``                                  Mains power in kW
+``v.c.efficiency``                              Power into the battery / mains power, in %. Everything the
+                                                car uses while charging counts as a loss, e.g. the cabin
+                                                climate
+``v.c.kwh``                                     Energy into the battery during this charge, from the battery
+                                                management's own counter
+``v.c.kwh.grid`` / ``v.c.kwh.grid.total``       Energy from the mains during this charge / in total
+``v.c.temp``                                    Charger coolant temperature
+``xvg.c.temp.socket.ac`` / ``.dc``              Temperatures of the charge socket's AC and DC contacts
+``xvg.c.source``                                Where ``v.c.voltage`` / ``current`` / ``power`` come from:
+                                                ``mains`` or ``pack`` (battery side)
+=============================================== ============================================================
+
+* During DC charging, and with the diagnostics off, ``v.c.voltage`` / ``current`` / ``power`` show the battery side
+  (what goes into the battery). The DC charger itself is not read
+* If no mains reading arrives for 2.5 minutes (e.g. while another tester is connected), the battery side is shown
+* ``v.c.kwh`` and ``v.c.kwh.grid`` are only counted with the diagnostics on
+
+Cells and Modules
+^^^^^^^^^^^^^^^^^
+
+The battery has 88 cell groups (three cells in parallel each) in 27 modules. OVMS reads all cell group voltages and
+module temperatures while charging and with ``xvg obd read``. They appear in the standard cell metrics
+(``v.b.c.voltage``, ``v.b.c.temp`` and their minimum, maximum and deviation, ``v.b.p.voltage.min`` / ``max``,
+``v.b.p.temp.min`` / ``max`` …), in ``bms status`` and on the web page *Battery Monitor* (vehicle menu).
+
+=============================================== ============================================================
+Metric                                          Meaning
+=============================================== ============================================================
+``xvg.b.cell.delta``                            Spread between the highest and the lowest cell group in V
+``xvg.b.cell.max.num`` / ``min.num``            Number of the highest / lowest cell group
+``xvg.b.module.max.num`` / ``min.num``          Number of the warmest / coldest module
+=============================================== ============================================================
+
+* Alerts: OVMS warns when a cell group is more than 20 mV away from the average (alert at 30 mV), and a module more
+  than 2 °C (alert at 3 °C), in addition to the normal spread. The settings are in the ``vehicle`` config:
+  ``bms.dev.voltage.warn`` / ``alert``, ``bms.dev.temp.warn`` / ``alert``, ``bms.alerts.enabled``. The voltage
+  check starts after five readings (about 50 minutes of charging after a module restart)
+* The battery has no liquid cooling, so some modules get a few degrees warmer than the others while charging,
+  depending on where they sit in the pack. If that causes temperature alerts, raise the limit, e.g.
+  ``config set vehicle bms.dev.temp.alert 5``
+* The bars on the Battery Monitor page show each value's range since the statistics were last reset (a module
+  restart or "Reset min/max" on the page), so after a charge they span the whole charge
+* Which cell groups belong to which module is not known
+
+Capacity History
+^^^^^^^^^^^^^^^^
+
+The battery management system records the capacity of each module once a quarter (every 91 days) since the battery
+was built. It has room for 40 quarters (10 years).
+
+=============================================== ============================================================
+Metric                                          Meaning
+=============================================== ============================================================
+``xvg.b.hist.cap.mod.01`` … ``.27``             Capacity of each module per quarter in Ah, oldest first
+``xvg.b.hist.soh.mod.01`` … ``.27``             The same in % of the capacity when new (needs the battery
+                                                variant)
+``xvg.b.hist.cap.min`` / ``max``                Lowest / highest module per quarter, in Ah
+``xvg.b.hist.steps``                            Number of quarters recorded so far
+``xvg.b.hist.first``                            Number of leading quarters with the same value in every
+                                                module (see below)
+=============================================== ============================================================
+
+* The values are shown as the battery stores them. The first quarters may hold the same value in every module (or
+  0): they look like starting values rather than measurements. ``xvg.b.hist.first`` says how many there are, which
+  is also the position of the first measured value in the lists (counted from 0)
+* The number of quarters times 91 days gives a rough age of the battery
+* It is not known what the battery does when all 40 quarters are filled. To keep the history beyond that, record
+  the metrics outside the car, e.g. with MQTT and Home Assistant
+* The history is not kept over a module restart; it is read again in the next charge or with ``xvg obd read``
+
+Parked Time
+^^^^^^^^^^^
+
+The battery management system counts how long the car has stood still, split into 6 charge-level bands and
+8 temperature bands.
+
+=============================================== ============================================================
+Metric                                          Meaning
+=============================================== ============================================================
+``xvg.b.time.parked``                           Total time parked since new, in days
+``xvg.b.time.parked.full``                      Time parked in the highest charge-level band (VW's battery
+                                                report calls it "idle time fully charged")
+``xvg.b.time.parked.full.share``                The same in % of the total
+``xvg.b.time.parked.empty``                     Time parked in the lowest charge-level band
+``xvg.b.time.parked.cold`` / ``.hot``           Time parked in the three coldest / the three warmest
+                                                temperature bands
+``xvg.b.time.parked.state``                     All 48 counters in days (charge-level band changing fastest)
+=============================================== ============================================================
+
+* The band limits are not documented. The highest band seems to start above 90 %. "Cold" and "hot" use the limits
+  assumed for the VW e-Up (below 0 °C, above 30 °C), which may not be exact
+* VW's battery report can show a total idle time smaller than the time fully charged (a share above 100 %).
+  ``xvg.b.time.parked`` is the sum of the battery's own counters and does not have that problem
+* ``parked``, ``full`` and ``full.share`` are kept over a module restart; the others come with the next read
+* Each read writes all 48 counters to the log in hours, with the charge level and battery temperature at that
+  moment, so two reads show which bands the time in between went to
+
+Insulation and Current Limits
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=============================================== ============================================================
+Metric                                          Meaning
+=============================================== ============================================================
+``xvg.b.insulation.sys.pos`` / ``sys.neg``      Insulation resistance of the high-voltage system outside the
+                                                battery, plus and minus side, in kΩ
+``xvg.b.insulation.bat.pos`` / ``bat.neg``      The same for the battery
+``xvg.b.insulation.min``                        The lowest of the four
+``xvg.b.limit.charge`` / ``.discharge``         Current the battery management allows now for charging /
+                                                discharging, in A
+``xvg.b.limit.charge.pred``                     The battery management's "predictive" charge limit, in A
+``xvg.b.limit.discharge.pred``                  Its "predictive" discharge limit, in A
+=============================================== ============================================================
+
+* The battery's own monitor measures the insulation. Healthy values are in the megohm range; insulation rules for
+  electric vehicles ask for at least about 40 to 200 kΩ for a battery of this voltage. 10210 kΩ appears to be the
+  highest value the car reports
+* OVMS sends no alert on these values: the car checks the insulation itself and reports a fault
+* The values are a snapshot from the start of a charge or from ``xvg obd read``; the current limits change during
+  a charge (they get lower as the battery fills). The metrics are marked stale an hour after the read
+
+Control Unit Identification
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``xvg obd ident`` reads the software part number, software version and hardware part number of the battery
+management (J840), the charge manager (J966), the charger (J1050) and the gateway (J533). The result is written to
+the log and shown in ``xvg obd status`` under "Control units"; there are no metrics. It is useful for bug reports and
+to see whether a workshop updated the software. For a complete list of the car's control units, use a diagnostic
+tool such as OBDeleven or VCDS.
 
 -------------------------
 Doors, Windows and Lights
