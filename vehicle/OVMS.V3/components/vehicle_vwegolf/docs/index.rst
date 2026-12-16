@@ -121,6 +121,9 @@ one is fitted. OVMS works it out from the VIN, which the car sends on the comfor
   = 300) name the pack directly
 * Other VINs (``ZZZAU``) give the model year: 2014–2016 = 190, 2018–2021 = 300. Model year 2017 covers both packs,
   so the variant stays unknown; set it yourself: ``config set xvg variant 190`` or ``config set xvg variant 300``
+* With the OBD diagnostics on (see `OBD Diagnostics (optional)`_), a battery health read that measures more than
+  80 Ah proves a 300 (a 190 has 75 Ah when new). This is stored and wins over the VIN, so a model year 2017 car is
+  detected too. A lower capacity proves nothing (a worn 300 can measure less).
 * An explicit setting is never overridden; ``config set xvg variant auto`` (the default) returns to detection
 * The last detected variant is kept (``xvg variant.detected``), so it is known after a module restart before the car
   sends its VIN again
@@ -129,7 +132,8 @@ one is fitted. OVMS works it out from the VIN, which the car sends on the comfor
 Metric                      Meaning
 =========================== ==========================================================================
 ``xvg.b.variant``           Battery variant: 190, 300, or 0 = unknown
-``xvg.b.variant.source``    Where it comes from: ``config``, ``VIN``, ``VIN model year``, ``stored``, ``unknown``
+``xvg.b.variant.source``    Where it comes from: ``config``, ``VIN``, ``VIN model year``, ``capacity``,
+                            ``stored``, ``unknown``
 =========================== ==========================================================================
 
 --------------------------

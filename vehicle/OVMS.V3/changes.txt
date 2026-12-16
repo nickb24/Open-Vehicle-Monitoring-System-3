@@ -61,13 +61,14 @@ Open Vehicle Monitor System v3 - Change log
     xvg.v.state.reason               -- what the car state is based on
     xvg.b.bms.mode                   -- battery management mode (0 standby, 1 HV active, ...; -1 not read)
 - VW e-Golf: battery variant (190: 24.2 kWh / 300: 35.8 kWh) detected from the VIN (pack code or model
-    year; model year 2017 stays unknown), can be set explicitly. Needed for the battery health values.
+    year; model year 2017 stays unknown) or, with the OBD diagnostics, from a measured capacity above
+    80 Ah (only a 300 has that much); can be set explicitly. Needed for the battery health values.
   New config:
     [xvg] variant (auto, 190, 300; default auto)
     [xvg] variant.detected (last detected variant, set by the module)
   New metrics:
     xvg.b.variant                    -- battery variant: 190, 300 (0 = unknown)
-    xvg.b.variant.source             -- config, VIN, VIN model year, stored, unknown
+    xvg.b.variant.source             -- config, VIN, VIN model year, capacity, stored, unknown
 - VW e-Golf: battery health from the battery management (OBD diagnostics): capacity of the pack and
     of each of the 88 cell groups, the estimated state of health (capacity / capacity when new, needs
     the battery variant) and the precise state of health once VW's measurement procedure has been
