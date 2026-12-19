@@ -127,29 +127,45 @@ Cabin Climate Control
 * Temperature setpoint is set in the car's infotainment system (e-Manager)
 * Climatise on battery power is force-enabled
 * OVMS may show the car as charging/plugged-in even if it is not charging/plugged-in
-* Climate control heats or cools the cabin only. Window heating is a separate remote function, as in the car's own
-  remote control: ``xvg windowheat on`` / ``off`` heats the windscreen and rear window, on its own or while
-  climate is running. ``xvg windowheat on|off front`` or ``rear`` switches one window only (experimental; the
-  car's own remote control always switches both)
-* Window heating commands count as done only once the car reports the heater running (for ``off``: no
-  longer running); otherwise they fail with "not started by the car". If the requested heaters already run
-  (for ``off``: none runs), the command is done at once and nothing is sent to the car, as in VW's own
-  telematics unit; ``on`` then does not restart or extend the running heating
-* If the car starts only some of the requested heaters, an info notification names the ones it did not start,
-  about 10 s after the start (at once if the heating stops before that)
-* Window heating and climate run side by side: switching climate on or off does not stop window heating, and
-  switching window heating on or off does not stop climate
-* Every climate or charge start, and a charge current change while charging, clears any window heating option
-  stored in the car. The former ``xvg charge profile set 0 frontwindow`` setting has been removed
-* On some cars the windscreen heating is switched off after about 5 s while the rear window keeps heating.
-  This was seen on one car and comes from the car's climate control unit, not from OVMS; other e-Golfs have
-  reported windscreen heating working
+* Climate control heats or cools the cabin only. For window heating, see `Window Heating`_
 * The outside temperature ``v.e.temp`` comes from the outside sensor's unfiltered value while the car is switched off,
   and from the instrument cluster's filtered value (the one on the dashboard) while it is on, as in VW's own
   telematics unit
-* The metrics ``xvg.v.env.heated_front_window`` and ``xvg.v.env.heated_rear_window`` show whether the car reports
-  window heating running in a remote session (see `Climate and Charge Status`_)
-* The window heaters use additional energy, which reduces range when running on battery power
+
+--------------
+Window Heating
+--------------
+
+Remote window heating is a function of its own, separate from climate control, as in the car's own remote
+control.
+
+================================= ===========================================================
+Command                           Function
+================================= ===========================================================
+``xvg windowheat on``             Start heating the windscreen and the rear window
+``xvg windowheat off``            Stop heating the windscreen and the rear window
+``xvg windowheat on|off front``   Windscreen only (experimental)
+``xvg windowheat on|off rear``    Rear window only (experimental)
+================================= ===========================================================
+
+* The car's own remote control always switches both windows. Switching one window only is experimental.
+* A command is done when the car reports the heater state: running after ``on``, stopped after ``off``. If the
+  car does not report this, the command fails with "not started by the car" or "not stopped by the car".
+* If the heaters are already in the requested state, the command is done at once and OVMS sends nothing to the
+  car, as VW's own telematics unit does. ``on`` does not restart or extend heating that is already running.
+* If the car starts only some of the requested heaters, OVMS sends an info notification that names the heaters
+  that did not start. The notification comes about 10 s after the start, or at once if the heating stops earlier.
+* Window heating and climate are independent. Switching climate on or off does not stop window heating, and
+  switching window heating on or off does not stop climate.
+* A climate start, a charge start and a charge current change while charging clear the window heating setting in
+  the car's profile 0. The former ``xvg charge profile set 0 frontwindow`` setting is removed; use
+  ``xvg windowheat``.
+* On some cars, the car switches the windscreen heating off after approximately 5 s, while the rear window
+  continues to heat. This was seen on one car. The cause is the car's climate control unit, not OVMS. Other
+  e-Golf owners report that windscreen heating works correctly.
+* The metrics ``xvg.v.env.heated_front_window`` and ``xvg.v.env.heated_rear_window`` show if the car reports
+  window heating as running (see `Climate and Charge Status`_).
+* The window heaters use energy. This decreases the range when the car is not plugged in.
 
 --------------
 Charge Control
@@ -171,11 +187,11 @@ Furthermore to make it compatible with climate control:
 * Enabling climate control while plugged in will cause the car to start charging again
 * To avoid climate preconditioning from starting when using the charge start command while unplugged the flag "climatise on battery" is cleared
 * Climate, window heating, charge start / stop and charge current commands run one at a time, as each one goes
-  through the same profile in the car. A command sent while another is still running (usually a few seconds) is refused with an
-  alert, e.g. "Charge refused: a Climate command is still running — try again shortly"
-* A climate, charge or window heating start that the car accepts and then reports as failed (e.g. climate while
-  the car is in use) ends at once with "not started by the car (it processed the start and reported it failed)";
-  it is not sent again
+  through the same profile in the car. A command sent while another is still running (usually a few seconds) is
+  refused with an alert, e.g. "Charge refused: a Climate command is still running — try again shortly"
+* If the car accepts a climate, charge or window heating start and then reports it as failed (for example,
+  climate while the car is in use), the command ends at once with "not started by the car (it processed the
+  start and reported it failed)". OVMS does not send it again.
 
 Charge current limit accepts any whole amp value from 2A to 32A (32A = Max). The car's own screen only
 offers 5A, 10A, 13A and Max and shows any other value as 10A (display only); the car charges with the
