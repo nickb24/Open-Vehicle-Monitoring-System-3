@@ -445,9 +445,6 @@ Cabin Climate Control
 * The outside temperature ``v.e.temp`` comes from the outside sensor's unfiltered value while the car is switched off,
   and from the instrument cluster's filtered value (the one on the dashboard) while it is on, as in VW's own
   telematics unit
-* The metrics ``xvg.v.env.heated_front_window`` and ``xvg.v.env.heated_rear_window`` show whether the car reports
-  window heating running in a remote session (see `Climate and Charge Status`_)
-* The window heaters use additional energy, which reduces range when running on battery power
 
 --------------
 Charge Control
@@ -469,8 +466,11 @@ Furthermore to make it compatible with climate control:
 * Enabling climate control while plugged in will cause the car to start charging again
 * To avoid climate preconditioning from starting when using the charge start command while unplugged the flag "climatise on battery" is cleared
 * Climate, charge start / stop and charge current commands run one at a time, as each one goes through the same
-  profile in the car. A command sent while another is still running (usually a few seconds) is refused with an
-  alert, e.g. "Charge refused: a Climate command is still running — try again shortly"
+  profile in the car. A command sent while another is still running (usually a few seconds) is
+  refused with an alert, e.g. "Charge refused: a Climate command is still running — try again shortly"
+* If the car accepts a climate or charge start and then reports it as failed (for example,
+  climate while the car is in use), the command ends at once with "not started by the car (it processed the
+  start and reported it failed)". OVMS does not send it again.
 
 Charge current limit accepts any whole amp value from 2A to 32A (32A = Max). The car's own screen only
 offers 5A, 10A, 13A and Max and shows any other value as 10A (display only); the car charges with the

@@ -1769,10 +1769,9 @@ void OvmsVehicleVWeGolf::CommandSetProfile(OvmsWriter* writer, int argc, const c
 
 // Window argument: "both" (default) | "front" | "rear" -> PO2_WINDOW_HEATER_* bits, or 0 if unrecognized.
 static uint8_t vwe_parse_windows(int argc, const char* const* argv) {
-    const uint8_t front = bap::egolf::PO2_WINDOW_HEATER_FRONT, rear = bap::egolf::PO2_WINDOW_HEATER_REAR;
-    if (argc < 1 || vwe_ciequal(argv[0], "both")) return front | rear;
-    if (vwe_ciequal(argv[0], "front") || vwe_ciequal(argv[0], "windscreen")) return front;
-    if (vwe_ciequal(argv[0], "rear")) return rear;
+    if (argc < 1 || vwe_ciequal(argv[0], "both")) return bap::egolf::PO2_WINDOW_HEATERS;
+    if (vwe_ciequal(argv[0], "front") || vwe_ciequal(argv[0], "windscreen")) return bap::egolf::PO2_WINDOW_HEATER_FRONT;
+    if (vwe_ciequal(argv[0], "rear")) return bap::egolf::PO2_WINDOW_HEATER_REAR;
     return 0;
 }
 
