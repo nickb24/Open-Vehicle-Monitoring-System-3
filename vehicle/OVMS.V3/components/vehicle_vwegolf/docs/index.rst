@@ -140,9 +140,8 @@ Cabin Climate Control
 * Window heating and climate run side by side: switching climate on or off does not stop window heating, and
   switching window heating on or off does not stop climate
 * Every climate or charge start, and a charge current change while charging, clears any window heating option
-  stored in the car. The former
-  ``xvg charge profile set 0 frontwindow`` setting has been removed
-* On some cars the car switches the windscreen heating off after about 5 s while the rear window keeps heating.
+  stored in the car. The former ``xvg charge profile set 0 frontwindow`` setting has been removed
+* On some cars the windscreen heating is switched off after about 5 s while the rear window keeps heating.
   This was seen on one car and comes from the car's climate control unit, not from OVMS; other e-Golfs have
   reported windscreen heating working
 * The outside temperature ``v.e.temp`` comes from the outside sensor's unfiltered value while the car is switched off,
@@ -171,8 +170,8 @@ Furthermore to make it compatible with climate control:
 * When climate control is started while charging you have to turn off climate control first before you can stop charging
 * Enabling climate control while plugged in will cause the car to start charging again
 * To avoid climate preconditioning from starting when using the charge start command while unplugged the flag "climatise on battery" is cleared
-* Climate, charge start / stop and charge current commands run one at a time, as each one goes through the same
-  profile in the car. A command sent while another is still running (usually a few seconds) is refused with an
+* Climate, window heating, charge start / stop and charge current commands run one at a time, as each one goes
+  through the same profile in the car. A command sent while another is still running (usually a few seconds) is refused with an
   alert, e.g. "Charge refused: a Climate command is still running — try again shortly"
 * A climate, charge or window heating start that the car accepts and then reports as failed (e.g. climate while
   the car is in use) ends at once with "not started by the car (it processed the start and reported it failed)";
