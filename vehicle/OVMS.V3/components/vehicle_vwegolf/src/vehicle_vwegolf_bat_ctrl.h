@@ -102,8 +102,8 @@ class VWeGolfBatteryControl {
                                            // the arm clears the window heater bits, as the OCU does.
     // Window heating, the OCU's separate StartWindowHeating sequence: profile 0 armed op 0x04 / op2 =
     // `windows` (PO2_WINDOW_HEATER_FRONT / _REAR mask, no climate bit), then the same 29 58 trigger.
-    // Both windows = the OCU's own arm [WIRE: rear powered, windscreen dropped above 4 °C,
-    // runs alongside cabin climate]. One window = TEST: the OCU never arms just one, so whether the BCU
+    // Both windows = the OCU's own arm [WIRE: rear powered, runs alongside cabin climate; on one car the
+    // car switches the windscreen off after ~5 s]. One window = TEST: the OCU never arms just one, so whether the BCU
     // starts only that heater, and whether OFF stops only that one (the BCU has a single seat/window
     // heater state), is unknown.
     bool WindowHeat(bool enable, uint8_t windows);
@@ -267,6 +267,10 @@ class VWeGolfBatteryControl {
     // The 49 58 echo can't confirm these: during climate the BCU answered a windscreen start with 01 at
     // once although no heater came on. The OCU confirms them from the heater state too.
     void HeatConfirmMaybe(uint8_t heaterState, uint8_t heaters);
+    // Partial-start note (see kHeatNoteSecs): a ClimateState removes the heaters that came on since,
+    // Ticker1 counts down and sends it.
+    void HeatNoteUpdate(uint8_t heaterState, uint8_t heaters);
+    void HeatNoteTick();
 
     // Command progress. The BCU's replies advance it; Ticker1 only holds the wake + backstops.
     enum ClimatePhase : uint8_t {
@@ -333,9 +337,13 @@ class VWeGolfBatteryControl {
     // Whether the BCU's ClimateState currently owns v.e.hvac (fresh, and describing a BCU climate
     // session rather than "ignition on" / "init"); otherwise the clima ECU's 0x5EA bit decides.
     bool BapClimateAuthoritative() const;
-    // A window heating STOP with a fresh ClimateState whose heater state is not running: there is
-    // nothing to stop (the OCU finishes such a stop without arming or triggering).
+    // Window heating with the heater state already as requested, by a ClimateState received since the
+    // command began (the wake GetAll carries one): a STOP while it is not running, a START while all the
+    // requested heaters run. The OCU checks the heater state after the wake the same way and finishes
+    // such a command without arming or triggering. An older ClimateState is not used: a lost one (it is a
+    // multi-frame message) could leave a stale state behind.
     bool HeaterAlreadyOff() const;
+    bool HeaterAlreadyOn() const;
     // If BC_TIMER_LIST and the cache holds the mask + every slot, publish it (instant list). CP_PROFILE only.
     void TimerListMaybeComplete();
     // If BC_TIMER_SET/ENABLE and the enable mask is cached, RMW-write now (record + mask) and go to
@@ -414,6 +422,8 @@ class VWeGolfBatteryControl {
     bool     m_status_heard[3]    = {};
     uint8_t  m_cs_state           = 0xFF;  // last climateState ("power reduction" while climating = running)
     uint8_t  m_hs_state           = 0xFF;  // last seatheaterWindowState (resets on sleep like m_cs_state)
+    uint8_t  m_hs_heaters         = 0;     // heater bits (byte 6) of that ClimateState (resets with it)
+    bool     m_cs_since_begin     = false; // a ClimateState arrived since the current command began
     uint8_t  m_cs_age             = 0xFF;  // seconds since the last ClimateState (saturates at 255)
     // An abort value is notified only if the state does not turn back into "running" within this time;
     // one that does is only logged. Longer than one ClimateState heartbeat (~13 s), so the BCU has
@@ -457,7 +467,13 @@ class VWeGolfBatteryControl {
     bool    m_processing    = false;  // BCU sent Processing "39 58" for our trigger (CP_CONFIRM)
     bool    m_refused       = false;  // a START was processed and then reported failed (49 58 00)
     bool    m_trigger_answered = false;  // window heating: the BCU answered the trigger (49 58 <flag>)
-    uint8_t m_heat_missing  = 0;      // window heating start: requested heater bits not started
+    // A partial window heating start is noted only if the missing heaters are still off a little later:
+    // a second heater can come on after the first. The note outlives the command (it does not hold
+    // up the next one); a new window heating command drops it, the noted heating stopping sends it at once.
+    static constexpr uint8_t kHeatNoteSecs = 10;
+    uint8_t m_heat_note_secs    = 0;  // seconds until the note goes out, 0 = none pending
+    uint8_t m_heat_note_on      = 0;  // requested heaters (ClimateState bits) that came on
+    uint8_t m_heat_note_missing = 0;  // requested heaters still off
     bool    m_error         = false;  // BCU returned a BAP ERROR response to the request
     int16_t m_error_code    = -1;     // that error's code (first body byte), -1 = none sent
     bool    m_tx_fail       = false;  // a CAN write failed and the BCU was never heard

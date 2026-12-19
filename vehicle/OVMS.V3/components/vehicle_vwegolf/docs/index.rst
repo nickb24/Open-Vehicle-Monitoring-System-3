@@ -132,13 +132,18 @@ Cabin Climate Control
   climate is running. ``xvg windowheat on|off front`` or ``rear`` switches one window only (experimental; the
   car's own remote control always switches both)
 * Window heating commands count as done only once the car reports the heater running (for ``off``: no
-  longer running); otherwise they fail with "not started by the car". If the car starts only some of the
-  requested heaters, an info notification names the ones it did not start
+  longer running); otherwise they fail with "not started by the car". If the requested heaters already run
+  (for ``off``: none runs), the command is done at once and nothing is sent to the car, as in VW's own
+  telematics unit; ``on`` then does not restart or extend the running heating
+* If the car starts only some of the requested heaters, an info notification names the ones it did not start,
+  about 10 s after the start (at once if the heating stops before that)
+* Window heating and climate run side by side: switching climate on or off does not stop window heating, and
+  switching window heating on or off does not stop climate
 * Every climate start clears any window heating option stored in the car. The former
   ``xvg charge profile set 0 frontwindow`` setting has been removed
-* With window heating included in a climate start, the windscreen only heated below 4 °C outside, as set in the
-  HVAC module (08) adaptation "IDE07303-Rem.start funct.:activ.temper. of windshield defrost.heat." (default 4 °C).
-  Whether this also applies to ``xvg windowheat`` is not yet known
+* On some cars the car switches the windscreen heating off after about 5 s while the rear window keeps heating.
+  This was seen on one car and comes from the car's climate control unit, not from OVMS; other e-Golfs have
+  reported windscreen heating working
 * The outside temperature ``v.e.temp`` comes from the outside sensor's unfiltered value while the car is switched off,
   and from the instrument cluster's filtered value (the one on the dashboard) while it is on, as in VW's own
   telematics unit

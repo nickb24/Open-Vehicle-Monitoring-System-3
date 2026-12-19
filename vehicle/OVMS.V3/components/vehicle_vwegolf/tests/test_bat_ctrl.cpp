@@ -1915,6 +1915,19 @@ void test_heat_stop_when_idle() {
         {&kHeatRunning, true,  "window OFF, heater running -> arm + stop"},
         {nullptr,       true,  "window OFF, no ClimateState heard -> arm + stop"},
     };
+    // Only a ClimateState since the command began counts: an idle one from before -> the stop is sent.
+    {
+        g_metrics = MetricStore{};
+        MyNotify = OvmsNotify{};
+        auto* v = new OvmsVehicleVWeGolf();
+        inject_bap_status(v, FUNC_CLIMATE_STATE, kHeatIdle);
+        CHECK(v->test_batctrl().WindowHeat(false, kBothWindows), "stop accepted");
+        advance_to_profile_phase(v);
+        kcan(v)->tx_log.clear();
+        inject_bap_status(v, FUNC_PROFILES_ARRAY, make_profile0_array_op2(0x16, 0x00));
+        CHECK(!arm_write_body(kcan(v)).empty(), "idle status only from before the command -> arm + stop");
+        delete v;
+    }
     for (const Case& c : cases) {
         g_metrics = MetricStore{};
         MyNotify = OvmsNotify{};
@@ -2079,6 +2092,140 @@ void test_heat_confirm_from_climate_state() {
     CHECK(MyNotify.count == 1 && MyNotify.last_value ==
           "WindowHeat command failed: not stopped by the car (the heater is still on)", "heater still on -> failed");
     delete v;
+}
+
+// A partial window heating start is noted only if the missing heater is still off kHeatNoteSecs (10 s)
+// after the start was confirmed: a heater that comes on a few seconds after the first cancels it, and so
+// does a new window heating command. The command itself ends as before and doesn't hold up the next one.
+void test_heat_partial_note_grace() {
+    printf("\ntest_heat_partial_note_grace\n");
+    using namespace bap::egolf;
+    const uint8_t F = FUNC_CLIMATE_STATE;
+    const std::vector<uint8_t> rearOnly = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x20};  // [WIRE]
+    const std::vector<uint8_t> both     = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x30};
+
+    // Windscreen 3 s after the rear: no note.
+    g_metrics = MetricStore{};
+    MyNotify = OvmsNotify{};
+    auto* v = new OvmsVehicleVWeGolf();
+    auto on = make_kcan_frame(v, BAP_STS_ID, {0x49, 0x58, 0x01});
+    CHECK(v->test_batctrl().WindowHeat(true, kBothWindows), "both-window start accepted");
+    arm_record(v, 0x06, 0x00);
+    inject_arm_echo(v);
+    v->IncomingFrameCan3(&on);
+    inject_bap_status(v, F, rearOnly);  // confirmed, windscreen missing
+    for (int i = 1; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) {
+        if (i == 3) inject_bap_status(v, F, both);
+        call_ticker1(v, i);
+    }
+    CHECK(MyNotify.count == 0, "windscreen on 3 s after the rear -> no note");
+    delete v;
+
+    // Windscreen never comes on: the note after 10 s, not before.
+    g_metrics = MetricStore{};
+    MyNotify = OvmsNotify{};
+    v = new OvmsVehicleVWeGolf();
+    on = make_kcan_frame(v, BAP_STS_ID, {0x49, 0x58, 0x01});
+    CHECK(v->test_batctrl().WindowHeat(true, kBothWindows), "both-window start accepted");
+    arm_record(v, 0x06, 0x00);
+    inject_arm_echo(v);
+    v->IncomingFrameCan3(&on);
+    inject_bap_status(v, F, rearOnly);
+    for (int i = 1; i <= 9; i++) call_ticker1(v, i);
+    CHECK(MyNotify.count == 0, "no note within the first 9 s");
+    call_ticker1(v, 10);
+    CHECK(MyNotify.count == 1 && MyNotify.last_type == "info" && MyNotify.last_subtype == "xvg.climate" &&
+          MyNotify.last_value == "Window heating on: rear window; not started by the car: front window",
+          "note after 10 s naming the window still off");
+    for (int i = 11; i <= 30; i++) call_ticker1(v, i);
+    CHECK(MyNotify.count == 1, "the note goes out once");
+    delete v;
+
+    // A new window heating command within the 10 s drops the note.
+    g_metrics = MetricStore{};
+    MyNotify = OvmsNotify{};
+    v = new OvmsVehicleVWeGolf();
+    on = make_kcan_frame(v, BAP_STS_ID, {0x49, 0x58, 0x01});
+    CHECK(v->test_batctrl().WindowHeat(true, kBothWindows), "both-window start accepted");
+    arm_record(v, 0x06, 0x00);
+    inject_arm_echo(v);
+    v->IncomingFrameCan3(&on);
+    inject_bap_status(v, F, rearOnly);
+    for (int i = 1; i <= 4; i++) call_ticker1(v, i);  // the start has ended
+    CHECK(v->test_batctrl().WindowHeat(false, kBothWindows), "stop accepted within the 10 s");
+    for (int i = 5; i <= 15; i++) call_ticker1(v, i);
+    CHECK(MyNotify.count == 0, "new window heating command -> old note dropped");
+    delete v;
+
+    // The heating that started stops within the 10 s (the car cut it, an abort, its own controls): the
+    // note goes out at once (next tick) instead of being lost.
+    const std::vector<uint8_t> frontOnly = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x10};
+    struct Stop { const std::vector<uint8_t>* start; std::vector<uint8_t> cs; const char* text; const char* what; };
+    const Stop stops[] = {
+        {&rearOnly, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbb, 0x00},
+         "Window heating on: rear window; not started by the car: front window",
+         "rear stopped (heater idle) at 5 s -> note sent at once"},
+        {&rearOnly, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xba, 0x00},
+         "Window heating on: rear window; not started by the car: front window",
+         "heater aborted (battery low) at 5 s -> note sent at once"},
+        {&frontOnly, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbb, 0x00},
+         "Window heating on: front window; not started by the car: rear window",
+         "only the windscreen started, cut after 5 s -> note names the rear"},
+    };
+    for (const Stop& c : stops) {
+        g_metrics = MetricStore{};
+        MyNotify = OvmsNotify{};
+        v = new OvmsVehicleVWeGolf();
+        on = make_kcan_frame(v, BAP_STS_ID, {0x49, 0x58, 0x01});
+        CHECK(v->test_batctrl().WindowHeat(true, kBothWindows), "both-window start accepted");
+        arm_record(v, 0x06, 0x00);
+        inject_arm_echo(v);
+        v->IncomingFrameCan3(&on);
+        inject_bap_status(v, F, *c.start);
+        for (int i = 1; i <= 4; i++) call_ticker1(v, i);
+        inject_bap_status(v, F, c.cs);
+        call_ticker1(v, 5);
+        CHECK(MyNotify.count == 1 && MyNotify.last_type == "info" && MyNotify.last_value == c.text, c.what);
+        for (int i = 6; i <= 12; i++) call_ticker1(v, i);
+        CHECK(MyNotify.count == 1, "the note goes out once");
+        delete v;
+    }
+}
+
+// A start for heaters that already run, by a ClimateState received since the command began (the wake
+// GetAll), finishes at once with no arm and no trigger, as the OCU does. A ClimateState from before the
+// command is not used, and a start for more heaters than run goes out as usual.
+void test_heat_start_already_running() {
+    printf("\ntest_heat_start_already_running\n");
+    using namespace bap::egolf;
+    const uint8_t F = FUNC_CLIMATE_STATE;
+    const std::vector<uint8_t> rearOnly = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x20};  // [WIRE]
+    struct Case { uint8_t windows; bool csAfterBegin; bool skipped; const char* what; };
+    const Case cases[] = {
+        {PO2_WINDOW_HEATER_REAR, true,  true,  "rear already running (status since the start) -> nothing sent"},
+        {PO2_WINDOW_HEATER_REAR, false, false, "rear running, status only from before the command -> start sent"},
+        {kBothWindows,           true,  false, "both requested, only the rear runs -> start sent"},
+    };
+    for (const Case& c : cases) {
+        g_metrics = MetricStore{};
+        MyNotify = OvmsNotify{};
+        auto* v = new OvmsVehicleVWeGolf();
+        if (!c.csAfterBegin) inject_bap_status(v, F, rearOnly);
+        CHECK(v->test_batctrl().WindowHeat(true, c.windows), "start accepted");
+        advance_to_profile_phase(v);
+        if (c.csAfterBegin) inject_bap_status(v, F, rearOnly);  // the wake GetAll
+        kcan(v)->tx_log.clear();
+        inject_bap_status(v, FUNC_PROFILES_ARRAY, make_profile0_array_op2(0x06, 0x00));
+        const bool armed = !arm_write_body(kcan(v)).empty();
+        if (armed) inject_arm_echo(v);
+        const bool sent = armed || start_triggers(kcan(v)) > 0;
+        CHECK(sent == !c.skipped, c.what);
+        if (c.skipped) {
+            for (int i = 1; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
+            CHECK(MyNotify.count == 0, "already running: done, no notification");
+        }
+        delete v;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3006,6 +3153,8 @@ void test_bat_ctrl_all() {
     test_window_heat_sequence();
     test_window_heat_single();
     test_heat_confirm_from_climate_state();
+    test_heat_partial_note_grace();
+    test_heat_start_already_running();
     test_start_refused();
     test_heat_stop_when_idle();
     test_status_extra_fields();
