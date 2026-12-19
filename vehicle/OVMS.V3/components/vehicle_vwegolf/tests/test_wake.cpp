@@ -20,7 +20,7 @@ extern int tests_passed;
 
 static const uint32_t kNmId     = 0x1B00007D;  // spare node 0x7D
 static const uint32_t kBcuSts   = 0x17332510;
-static const uint8_t  kWindows  = bap::egolf::PO2_WINDOW_HEATER_FRONT | bap::egolf::PO2_WINDOW_HEATER_REAR;
+static const uint8_t  kWindows  = bap::egolf::PO2_WINDOW_HEATERS;
 
 static bool same(const uint8_t* a, std::initializer_list<uint8_t> b) {
     size_t i = 0;

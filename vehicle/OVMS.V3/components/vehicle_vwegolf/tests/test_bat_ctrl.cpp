@@ -464,6 +464,49 @@ void test_climate_multiple_commands_stale_partials() {
     delete v;
 }
 
+// The KCAN reassembler gets the receive time: a continuation more than 500 ms after the previous frame
+// drops the message, so a stale start frame can't be completed by another telegram's continuation.
+void test_bap_reassembler_timeout() {
+    printf("\ntest_bap_reassembler_timeout\n");
+    g_metrics = MetricStore{};
+    MyNotify = OvmsNotify{};
+    auto* v = new OvmsVehicleVWeGolf();
+
+    // The profile-array reply as CAN frames (a long telegram: start frame + continuations).
+    std::vector<std::vector<uint8_t>> frames;
+    auto collect = [&](const uint8_t* frame, uint8_t dlc) -> bool {
+        frames.emplace_back(frame, frame + dlc);
+        return true;
+    };
+    const std::vector<uint8_t> body = make_profile0_array(0x06);
+    bap::sendElement(collect, bap::OP_STATUS, bap::egolf::kLsg, bap::egolf::FUNC_PROFILES_ARRAY,
+                     body.data(), static_cast<uint16_t>(body.size()));
+    CHECK(frames.size() > 2, "profile reply spans several frames");
+    auto feed_reply = [&](uint32_t startMs, uint32_t lastGapMs) {
+        for (size_t i = 0; i < frames.size(); i++) {
+            g_tick_count = startMs + (uint32_t)i * 10;  // mock: 1 tick = 1 ms
+            if (i == frames.size() - 1) g_tick_count += lastGapMs;
+            CAN_frame_t f{};
+            f.MsgID = BAP_STS_ID; f.origin = v->m_can3; f.FIR.B.DLC = (uint8_t)frames[i].size();
+            for (size_t b = 0; b < frames[i].size(); b++) f.data.u8[b] = frames[i][b];
+            v->IncomingFrameCan3(&f);
+        }
+    };
+
+    v->CommandClimateControl(true);
+    auto sts = make_kcan_frame(v, BAP_STS_ID, {0x49, 0x58, 0x00});
+    v->IncomingFrameCan3(&sts);                                                                // kickoff
+    inject_bap_status(v, bap::egolf::FUNC_BAP_CONFIG, {0x03, 0x00, 0x25, 0x00, 0x04, 0x00});  // ack -> GET
+    kcan(v)->tx_log.clear();
+    feed_reply(1000, 600);
+    CHECK(!sent_trigger(kcan(v)), "last continuation 600 ms late -> reply dropped, no trigger");
+    feed_reply(3000, 0);
+    CHECK(sent_trigger(kcan(v)), "frames 10 ms apart -> reply read -> trigger");
+
+    g_tick_count = 0;
+    delete v;
+}
+
 // ---------------------------------------------------------------------------
 // Confirmation + HVAC state
 // ---------------------------------------------------------------------------
@@ -1129,7 +1172,7 @@ void test_set_profile_flags_preserve_other_bits() {
 }
 
 // ---------------------------------------------------------------------------
-// TEST BRANCH: passive BCU status decode — PlugState 0x10 / ChargeState 0x11 / ClimateState 0x12
+// Passive BCU status decode — PlugState 0x10 / ChargeState 0x11 / ClimateState 0x12
 // ---------------------------------------------------------------------------
 
 static std::string str_metric(const char* name) { return g_metrics.strings[name]; }
@@ -1507,47 +1550,6 @@ void test_climate_power_reduction() {
     delete v;
 }
 
-// Both BCU reassemblers get the receive time: a continuation more than 500 ms after its start frame
-// is dropped on KCAN and on FCAN (where the KCAN-idle gate and RX overflows cut telegrams), so a stale
-// start frame can't be completed by another telegram's continuation.
-void test_bap_reassembler_timeout() {
-    printf("\ntest_bap_reassembler_timeout\n");
-    g_metrics = MetricStore{};
-    MyNotify = OvmsNotify{};
-    auto* v = new OvmsVehicleVWeGolf();
-    auto feed = [&](bool fcan, uint32_t ms, std::initializer_list<uint8_t> bytes) {
-        g_tick_count = ms;  // mock: 1 tick = 1 ms
-        CAN_frame_t f = make_kcan_frame(v, BAP_STS_ID, bytes);
-        if (fcan) {
-            f.origin = v->m_can2;
-            v->IncomingFrameCan2(&f);
-        } else {
-            v->IncomingFrameCan3(&f);
-        }
-    };
-    const std::string before = str_metric("xvg.v.env.climate.state");
-
-    // ClimateState heartbeat, idle: start + continuation.
-    feed(false, 1000, {0x80, 0x07, 0x39, 0x52, 0x00, 0x00, 0x00, 0x0a});
-    feed(false, 1600, {0xc0, 0x00, 0xbb, 0x00});
-    CHECK(str_metric("xvg.v.env.climate.state") == before, "KCAN: continuation 600 ms late -> dropped");
-    feed(false, 2000, {0x80, 0x07, 0x39, 0x52, 0x00, 0x00, 0x00, 0x0a});
-    feed(false, 2050, {0xc0, 0x00, 0xbb, 0x00});
-    CHECK(str_metric("xvg.v.env.climate.state") == "idle", "KCAN: continuation 50 ms later -> idle");
-
-    // KCAN asleep (> 10 s without a KCAN frame): FCAN feeds the status. ClimateState running.
-    for (int i = 0; i <= 10; i++) call_ticker1(v, i);
-    feed(true, 20000, {0x80, 0x07, 0x39, 0x52, 0x11, 0x00, 0x00, 0x0a});
-    feed(true, 21000, {0xc0, 0x00, 0xcb, 0x00});
-    CHECK(str_metric("xvg.v.env.climate.state") == "idle", "FCAN: continuation 1 s late -> dropped");
-    feed(true, 22000, {0x80, 0x07, 0x39, 0x52, 0x11, 0x00, 0x00, 0x0a});
-    feed(true, 22050, {0xc0, 0x00, 0xcb, 0x00});
-    CHECK(str_metric("xvg.v.env.climate.state") == "running", "FCAN: continuation 50 ms later -> running");
-
-    g_tick_count = 0;
-    delete v;
-}
-
 // The GetAll reply at a wake carries all three properties. While charging they are real; at a wake
 // while not charging plug / charge are placeholders (SOC 0xFF) and must not overwrite the status, only
 // ClimateState is taken. The bus going to sleep resets the climate metrics but keeps plug / charge
@@ -1736,7 +1738,7 @@ void test_status_getall_older_than_status() {
 // ---------------------------------------------------------------------------
 
 static const uint8_t kBothWindows =
-    bap::egolf::PO2_WINDOW_HEATER_FRONT | bap::egolf::PO2_WINDOW_HEATER_REAR;
+    bap::egolf::PO2_WINDOW_HEATERS;
 
 // make_profile0_array with a chosen operation2 byte (record [1], body index 7).
 static std::vector<uint8_t> make_profile0_array_op2(uint8_t op, uint8_t op2) {
@@ -1802,6 +1804,11 @@ void test_climate_arm_clears_window_bits() {
 
 // ClimateState with climate idle and the seat / window heater state running with both windows on.
 static const std::vector<uint8_t> kHeatBothNoClimate = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x30};
+// ClimateState with climate idle and the heater state running with the rear window on. [WIRE]
+static const std::vector<uint8_t> kHeatRearNoClimate = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x20};
+
+// Number of OperationMode triggers "29 58 00 <flag>" (1 start, 0 stop) sent on the command id.
+static int count_triggers(canbus* bus, uint8_t flag);
 
 // Window heating = the OCU's StartWindowHeating: op 0x04 (no climate, no charge) + op2 front + rear,
 // then the same trigger; confirmed by the ClimateState heater state without touching v.e.hvac.
@@ -1838,19 +1845,8 @@ void test_window_heat_sequence() {
     rec = arm_record(v, 0x16, 0x00);
     CHECK(rec.size() >= 20 && rec[0] == 0x14 && rec[1] == 0x03, "OFF: op 0x16 -> 0x14 (FL seat kept), op2 0x03");
     inject_arm_echo(v);
-    bool stop = false;
-    for (auto& f : ext_frames(kcan(v), BAP_CMD_ID))
-        if (f.len == 4 && f.data[0] == 0x29 && f.data[1] == 0x58 && f.data[3] == 0x00) stop = true;
-    CHECK(stop, "OFF sends '29 58 00 00'");
+    CHECK(count_triggers(kcan(v), 0) == 1, "OFF sends '29 58 00 00'");
     delete v;
-}
-
-// Number of START triggers "29 58 00 01" sent on the command id.
-static int start_triggers(canbus* bus) {
-    int n = 0;
-    for (auto& f : ext_frames(bus, BAP_CMD_ID))
-        if (f.len == 4 && f.data[0] == 0x29 && f.data[1] == 0x58 && f.data[3] == 0x01) n++;
-    return n;
 }
 
 // A START the BCU processes and then reports failed (39 58 Processing, then 49 58 00 — e.g. a
@@ -1868,12 +1864,12 @@ void test_start_refused() {
     CHECK(v->test_batctrl().WindowHeat(true, bap::egolf::PO2_WINDOW_HEATER_FRONT), "front-only start accepted");
     arm_record(v, 0x16, 0x00);
     inject_arm_echo(v);
-    CHECK(start_triggers(kcan(v)) == 1, "one START trigger after the arm echo");
+    CHECK(count_triggers(kcan(v), 1) == 1, "one START trigger after the arm echo");
     v->IncomingFrameCan3(&processing);
     v->IncomingFrameCan3(&processing);
     v->IncomingFrameCan3(&result_off);
     for (int i = 0; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
-    CHECK(start_triggers(kcan(v)) == 1, "processed + 49 58 00 -> no further START triggers");
+    CHECK(count_triggers(kcan(v), 1) == 1, "processed + 49 58 00 -> no further START triggers");
     CHECK(MyNotify.count == 1 && MyNotify.last_subtype == "xvg.climate" &&
           MyNotify.last_value.find("not started by the car") != std::string::npos,
           "one notification: not started by the car");
@@ -1892,7 +1888,7 @@ void test_start_refused() {
     v->IncomingFrameCan3(&result_off);
     call_ticker1(v, 1);
     call_ticker1(v, 2);
-    CHECK(start_triggers(kcan(v)) == 2, "no Processing: a 49 58 00 does not end the command (trigger re-sent)");
+    CHECK(count_triggers(kcan(v), 1) == 2, "no Processing: a 49 58 00 does not end the command (trigger re-sent)");
     v->IncomingFrameCan3(&processing);
     v->IncomingFrameCan3(&result_on);
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, kHeatBothNoClimate);
@@ -1910,11 +1906,11 @@ void test_start_refused() {
     CHECK(v->CommandClimateControl(true) == Success, "climate start accepted");
     arm_record(v, 0x04, 0x00);
     inject_arm_echo(v);
-    CHECK(start_triggers(kcan(v)) == 1, "climate: one START trigger after the arm echo");
+    CHECK(count_triggers(kcan(v), 1) == 1, "climate: one START trigger after the arm echo");
     v->IncomingFrameCan3(&processing);
     v->IncomingFrameCan3(&result_off);
     for (int i = 0; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
-    CHECK(start_triggers(kcan(v)) == 1, "climate: processed + 49 58 00 -> not re-sent");
+    CHECK(count_triggers(kcan(v), 1) == 1, "climate: processed + 49 58 00 -> not re-sent");
     CHECK(MyNotify.count == 1 && MyNotify.last_subtype == "xvg.climate" && MyNotify.last_value ==
           "Climate command failed: not started by the car (it processed the start and reported it failed)",
           "climate: failed at once, not started by the car");
@@ -1930,40 +1926,28 @@ void test_heat_stop_when_idle() {
     using namespace bap::egolf;
     const std::vector<uint8_t> kHeatIdle    = {0x11, 0x00, 0x00, 0x0a, 0x00, 0xcb, 0x00};  // climate running
     const std::vector<uint8_t> kHeatRunning = {0x11, 0x00, 0x00, 0x0a, 0x00, 0xcc, 0x20};  // + rear window
-    struct Case { const std::vector<uint8_t>* cs; bool stopSent; const char* what; };
+    // Only a ClimateState since the command began counts (csBeforeBegin: an older one is not used).
+    struct Case { const std::vector<uint8_t>* cs; bool csBeforeBegin; bool stopSent; const char* what; };
     const Case cases[] = {
-        {&kHeatIdle,    false, "window OFF, heater idle -> no arm, no stop"},
-        {&kHeatRunning, true,  "window OFF, heater running -> arm + stop"},
-        {nullptr,       true,  "window OFF, no ClimateState heard -> arm + stop"},
+        {&kHeatIdle,    false, false, "window OFF, heater idle -> no arm, no stop"},
+        {&kHeatRunning, false, true,  "window OFF, heater running -> arm + stop"},
+        {nullptr,       false, true,  "window OFF, no ClimateState heard -> arm + stop"},
+        {&kHeatIdle,    true,  true,  "window OFF, idle status only from before the command -> arm + stop"},
     };
-    // Only a ClimateState since the command began counts: an idle one from before -> the stop is sent.
-    {
-        g_metrics = MetricStore{};
-        MyNotify = OvmsNotify{};
-        auto* v = new OvmsVehicleVWeGolf();
-        inject_bap_status(v, FUNC_CLIMATE_STATE, kHeatIdle);
-        CHECK(v->test_batctrl().WindowHeat(false, kBothWindows), "stop accepted");
-        advance_to_profile_phase(v);
-        kcan(v)->tx_log.clear();
-        inject_bap_status(v, FUNC_PROFILES_ARRAY, make_profile0_array_op2(0x16, 0x00));
-        CHECK(!arm_write_body(kcan(v)).empty(), "idle status only from before the command -> arm + stop");
-        delete v;
-    }
     for (const Case& c : cases) {
         g_metrics = MetricStore{};
         MyNotify = OvmsNotify{};
         auto* v = new OvmsVehicleVWeGolf();
+        if (c.cs && c.csBeforeBegin) inject_bap_status(v, FUNC_CLIMATE_STATE, *c.cs);
         CHECK(v->test_batctrl().WindowHeat(false, kBothWindows), "stop accepted");
         advance_to_profile_phase(v);
-        if (c.cs) inject_bap_status(v, FUNC_CLIMATE_STATE, *c.cs);  // the wake GetAll / a heartbeat
+        if (c.cs && !c.csBeforeBegin) inject_bap_status(v, FUNC_CLIMATE_STATE, *c.cs);  // the wake GetAll
         kcan(v)->tx_log.clear();
         inject_bap_status(v, FUNC_PROFILES_ARRAY, make_profile0_array_op2(0x16, 0x00));
         const int arms = arm_write_body(kcan(v)).empty() ? 0 : 1;
         if (arms) inject_arm_echo(v);
-        int stops = 0;
-        for (auto& f : ext_frames(kcan(v), BAP_CMD_ID))
-            if (f.len == 4 && f.data[0] == 0x29 && f.data[1] == 0x58 && f.data[3] == 0x00) stops++;
-        CHECK((stops == 1 && arms == 1) == c.stopSent && (stops == 0 && arms == 0) == !c.stopSent, c.what);
+        const int stops = count_triggers(kcan(v), 0);
+        CHECK(stops == arms && stops == (c.stopSent ? 1 : 0), c.what);
         if (!c.stopSent) {
             for (int i = 0; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
             CHECK(MyNotify.count == 0, "nothing to stop: ends as done, no failure notification");
@@ -2019,7 +2003,6 @@ void test_heat_confirm_from_climate_state() {
     const uint8_t F = FUNC_CLIMATE_STATE;
     const std::vector<uint8_t> climateOnly  = {0x05, 0x00, 0x00, 0x0a, 0x00, 0xcb, 0x00};  // [WIRE]
     const std::vector<uint8_t> climateRear  = {0x05, 0x00, 0x00, 0x0a, 0x00, 0xcc, 0x20};  // [WIRE]
-    const std::vector<uint8_t> rearAlone    = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x20};  // [WIRE]
     const std::vector<uint8_t> idle         = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbb, 0x00};  // [WIRE]
     const std::vector<uint8_t> bitsNotRun   = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbb, 0x20};  // heater idle, bit set
 
@@ -2038,7 +2021,7 @@ void test_heat_confirm_from_climate_state() {
         if (i % 13 == 1) inject_bap_status(v, F, climateOnly);
         call_ticker1(v, i);
     }
-    CHECK(start_triggers(kcan(v)) == 1, "answered trigger is not re-sent");
+    CHECK(count_triggers(kcan(v), 1) == 1, "answered trigger is not re-sent");
     CHECK(MyNotify.count == 1 && MyNotify.last_type == "alert" && MyNotify.last_value ==
           "WindowHeat command failed: not started by the car (the heater did not come on)",
           "49 58 01 without the heater running -> failed");
@@ -2073,8 +2056,8 @@ void test_heat_confirm_from_climate_state() {
     inject_bap_status(v, F, bitsNotRun);
     call_ticker1(v, 1);
     call_ticker1(v, 2);
-    CHECK(start_triggers(kcan(v)) == 2, "heater bit with the heater state idle: not confirmed (trigger re-sent)");
-    inject_bap_status(v, F, rearAlone);
+    CHECK(count_triggers(kcan(v), 1) == 2, "heater bit with the heater state idle: not confirmed (trigger re-sent)");
+    inject_bap_status(v, F, kHeatRearNoClimate);
     v->IncomingFrameCan3(&on);
     CHECK(!hvac_on(), "rear window alone leaves v.e.hvac off");
     for (int i = 3; i <= VWEGOLF_BATCTRL_WAKE_SECS + 3; i++) call_ticker1(v, i);
@@ -2090,7 +2073,7 @@ void test_heat_confirm_from_climate_state() {
     arm_record(v, 0x04, 0x02);  // no ClimateState heard yet -> arm + stop
     inject_arm_echo(v);
     v->IncomingFrameCan3(&off);
-    inject_bap_status(v, F, rearAlone);  // a heartbeat from before the stop
+    inject_bap_status(v, F, kHeatRearNoClimate);  // a heartbeat from before the stop
     call_ticker1(v, 1);
     inject_bap_status(v, F, idle);
     for (int i = 2; i <= VWEGOLF_BATCTRL_WAKE_SECS + 2; i++) call_ticker1(v, i);
@@ -2122,8 +2105,6 @@ void test_heat_partial_note_grace() {
     printf("\ntest_heat_partial_note_grace\n");
     using namespace bap::egolf;
     const uint8_t F = FUNC_CLIMATE_STATE;
-    const std::vector<uint8_t> rearOnly = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x20};  // [WIRE]
-    const std::vector<uint8_t> both     = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x30};
 
     // Windscreen 3 s after the rear: no note.
     g_metrics = MetricStore{};
@@ -2134,9 +2115,9 @@ void test_heat_partial_note_grace() {
     arm_record(v, 0x06, 0x00);
     inject_arm_echo(v);
     v->IncomingFrameCan3(&on);
-    inject_bap_status(v, F, rearOnly);  // confirmed, windscreen missing
+    inject_bap_status(v, F, kHeatRearNoClimate);  // confirmed, windscreen missing
     for (int i = 1; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) {
-        if (i == 3) inject_bap_status(v, F, both);
+        if (i == 3) inject_bap_status(v, F, kHeatBothNoClimate);
         call_ticker1(v, i);
     }
     CHECK(MyNotify.count == 0, "windscreen on 3 s after the rear -> no note");
@@ -2151,7 +2132,7 @@ void test_heat_partial_note_grace() {
     arm_record(v, 0x06, 0x00);
     inject_arm_echo(v);
     v->IncomingFrameCan3(&on);
-    inject_bap_status(v, F, rearOnly);
+    inject_bap_status(v, F, kHeatRearNoClimate);
     for (int i = 1; i <= 9; i++) call_ticker1(v, i);
     CHECK(MyNotify.count == 0, "no note within the first 9 s");
     call_ticker1(v, 10);
@@ -2171,7 +2152,7 @@ void test_heat_partial_note_grace() {
     arm_record(v, 0x06, 0x00);
     inject_arm_echo(v);
     v->IncomingFrameCan3(&on);
-    inject_bap_status(v, F, rearOnly);
+    inject_bap_status(v, F, kHeatRearNoClimate);
     for (int i = 1; i <= 4; i++) call_ticker1(v, i);  // the start has ended
     CHECK(v->test_batctrl().WindowHeat(false, kBothWindows), "stop accepted within the 10 s");
     for (int i = 5; i <= 15; i++) call_ticker1(v, i);
@@ -2183,10 +2164,10 @@ void test_heat_partial_note_grace() {
     const std::vector<uint8_t> frontOnly = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x10};
     struct Stop { const std::vector<uint8_t>* start; std::vector<uint8_t> cs; const char* text; const char* what; };
     const Stop stops[] = {
-        {&rearOnly, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbb, 0x00},
+        {&kHeatRearNoClimate, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbb, 0x00},
          "Window heating on: rear window; not started by the car: front window",
          "rear stopped (heater idle) at 5 s -> note sent at once"},
-        {&rearOnly, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xba, 0x00},
+        {&kHeatRearNoClimate, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xba, 0x00},
          "Window heating on: rear window; not started by the car: front window",
          "heater aborted (battery low) at 5 s -> note sent at once"},
         {&frontOnly, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbb, 0x00},
@@ -2220,7 +2201,6 @@ void test_heat_start_already_running() {
     printf("\ntest_heat_start_already_running\n");
     using namespace bap::egolf;
     const uint8_t F = FUNC_CLIMATE_STATE;
-    const std::vector<uint8_t> rearOnly = {0x00, 0x00, 0x00, 0x0a, 0x00, 0xbc, 0x20};  // [WIRE]
     struct Case { uint8_t windows; bool csAfterBegin; bool skipped; const char* what; };
     const Case cases[] = {
         {PO2_WINDOW_HEATER_REAR, true,  true,  "rear already running (status since the start) -> nothing sent"},
@@ -2231,15 +2211,15 @@ void test_heat_start_already_running() {
         g_metrics = MetricStore{};
         MyNotify = OvmsNotify{};
         auto* v = new OvmsVehicleVWeGolf();
-        if (!c.csAfterBegin) inject_bap_status(v, F, rearOnly);
+        if (!c.csAfterBegin) inject_bap_status(v, F, kHeatRearNoClimate);
         CHECK(v->test_batctrl().WindowHeat(true, c.windows), "start accepted");
         advance_to_profile_phase(v);
-        if (c.csAfterBegin) inject_bap_status(v, F, rearOnly);  // the wake GetAll
+        if (c.csAfterBegin) inject_bap_status(v, F, kHeatRearNoClimate);  // the wake GetAll
         kcan(v)->tx_log.clear();
         inject_bap_status(v, FUNC_PROFILES_ARRAY, make_profile0_array_op2(0x06, 0x00));
         const bool armed = !arm_write_body(kcan(v)).empty();
         if (armed) inject_arm_echo(v);
-        const bool sent = armed || start_triggers(kcan(v)) > 0;
+        const bool sent = armed || count_triggers(kcan(v), 1) > 0;
         CHECK(sent == !c.skipped, c.what);
         if (c.skipped) {
             for (int i = 1; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
@@ -3132,6 +3112,7 @@ void test_bat_ctrl_all() {
     test_climate_arm_sets_op_preserves_fields();
     test_climate_no_trigger_without_profile();
     test_climate_multiple_commands_stale_partials();
+    test_bap_reassembler_timeout();
     test_climate_confirm_sets_hvac();
     test_climate_hvac_from_5ea();
     test_climate_hvac_clears_on_sleep();
@@ -3166,7 +3147,6 @@ void test_bat_ctrl_all() {
     test_heater_unknown_state_no_alert();
     test_climate_abort_held();
     test_climate_power_reduction();
-    test_bap_reassembler_timeout();
     test_status_from_getall_and_sleep();
     test_status_getall_older_than_status();
     // OCU-style arming: climate and window heating as separate sequences

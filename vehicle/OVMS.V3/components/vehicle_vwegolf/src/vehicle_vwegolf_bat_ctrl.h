@@ -231,7 +231,7 @@ class VWeGolfBatteryControl {
         BC_TIMER_LIST,    // read-only: collect the 4 departure timers + enable mask; NO write
         BC_TIMER_SET,     // write one timer record (29 5x on 0x17332501) + RMW-enable it; confirm on echo
         BC_TIMER_ENABLE,  // RMW the TimerState enable mask only (enable/disable a slot); confirm on echo
-        BC_WINDOW_HEAT,   // arm op 0x04 / op2 windows (m_param) -> trigger start/stop; confirm 49 58 (no hvac)
+        BC_WINDOW_HEAT,   // arm op 0x04 / op2 windows (m_param) -> trigger start/stop; confirm from the heater state
     };
 
     // Shared entry: reset command state, select the op, kick the wake. enable = on/off for
@@ -248,6 +248,7 @@ class VWeGolfBatteryControl {
     // Refuse a remote command (climate / window heating / charge / charge current) while another is in
     // flight: log + notify on xvg.climate (climate, window heating) or xvg.charge.
     bool RefuseBusy(BcOp op);
+    static const char* AlertSubtype(BcOp op);
     // Entry for the remote commands: start it, or while busy, accept a repeat of the very command in flight
     // without starting it again (e.g. the scheduled climate restart re-sends ON every 10 s until v.e.hvac is
     // on), and refuse any other one with RefuseBusy().
@@ -342,8 +343,7 @@ class VWeGolfBatteryControl {
     // requested heaters run. The OCU checks the heater state after the wake the same way and finishes
     // such a command without arming or triggering. An older ClimateState is not used: a lost one (it is a
     // multi-frame message) could leave a stale state behind.
-    bool HeaterAlreadyOff() const;
-    bool HeaterAlreadyOn() const;
+    bool HeaterAlreadyAsRequested() const;
     // If BC_TIMER_LIST and the cache holds the mask + every slot, publish it (instant list). CP_PROFILE only.
     void TimerListMaybeComplete();
     // If BC_TIMER_SET/ENABLE and the enable mask is cached, RMW-write now (record + mask) and go to

@@ -124,6 +124,7 @@ inline uint8_t clampMaxCurrent(uint16_t amps) {
 enum ProfileOperation2 : uint8_t {
   PO2_WINDOW_HEATER_FRONT = 0x01,
   PO2_WINDOW_HEATER_REAR  = 0x02,
+  PO2_WINDOW_HEATERS      = PO2_WINDOW_HEATER_FRONT | PO2_WINDOW_HEATER_REAR,
   PO2_PARK_HEATER         = 0x04,
   PO2_PARK_HEATER_AUTO    = 0x08,
 };
