@@ -442,8 +442,6 @@ Cabin Climate Control
 * Climate control heats or cools the cabin only
 * Every climate start clears any window heating option stored in the car. The former
   ``xvg charge profile set 0 frontwindow`` setting has been removed
-* With window heating included in a climate start, the windscreen only heated below 4 °C outside, as set in the
-  HVAC module (08) adaptation "IDE07303-Rem.start funct.:activ.temper. of windshield defrost.heat." (default 4 °C)
 * The outside temperature ``v.e.temp`` comes from the outside sensor's unfiltered value while the car is switched off,
   and from the instrument cluster's filtered value (the one on the dashboard) while it is on, as in VW's own
   telematics unit

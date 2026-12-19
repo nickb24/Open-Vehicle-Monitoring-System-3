@@ -250,7 +250,11 @@ bool VWeGolfBatteryControl::Begin(BcOp op, bool enable, uint16_t param) {
     m_confirmed     = false;
     m_refused       = false;
     m_trigger_answered = false;
-    m_heat_missing  = 0;
+    if (op == BC_WINDOW_HEAT) {                    // a newer window heating command replaces an old note
+        m_heat_note_secs = 0;
+        m_heat_note_missing = 0;
+    }
+    m_cs_since_begin = false;
     m_processing    = false;
     m_armed_op      = 0;
     m_armed_op2     = 0;
@@ -309,6 +313,7 @@ void VWeGolfBatteryControl::Ticker1(bool bus_alive) {
     if (m_cs_age < 0xFF) m_cs_age++;  // ClimateState freshness (owns v.e.hvac while fresh)
     SendHeldAbort(m_cs_abort, false);  // climate / seat + window heating abort notifications
     SendHeldAbort(m_hs_abort, true);
+    HeatNoteTick();
 
     // The clima ECU (0x5EA) and the BCU (0x17332510) go silent once the bus sleeps and so
     // can't refresh HVAC; clear it as a backstop so climate doesn't read "on" forever after
@@ -439,15 +444,6 @@ void VWeGolfBatteryControl::Ticker1(bool bus_alive) {
         if (m_confirmed) {
             ESP_LOGI(TAG, "%s %s confirmed — releasing NM, cluster self-sustains", what,
                      (isCliOp() || m_op == BC_SET_CURRENT) ? "" : (m_enable ? "ON" : "OFF"));
-            if (isHeatOp() && m_enable && m_heat_missing) {
-                // Only some of the requested heaters started (e.g. the car drops the windscreen).
-                char on[96], off[96], msg[256];
-                bap::egolf::climateHeaterNames(HeatBits() & (uint8_t)~m_heat_missing, on, sizeof(on));
-                bap::egolf::climateHeaterNames(m_heat_missing, off, sizeof(off));
-                snprintf(msg, sizeof(msg), "Window heating on: %s; not started by the car: %s", on, off);
-                ESP_LOGW(TAG, "%s", msg);
-                MyNotify.NotifyString("info", "xvg.climate", msg);
-            }
         } else if (isCliOp()) {
             // Console read/write op: the CLI command reports the failure to its own writer, so don't
             // push a user notification (climate/charge notify because they're remote fire-and-forget).
@@ -793,17 +789,21 @@ void VWeGolfBatteryControl::IncomingBapStatus(const CAN_frame_t* p_frame) {
                     if (m_profile0.temperatureRaw != 0xFF)  // 0xFF = unset/padding
                         StandardMetrics.ms_v_env_cabinsetpoint->SetValue(
                             bap::egolf::rawToTemp(m_profile0.temperatureRaw), Celcius);
-                    // Window heating STOP while the BCU reports that heating isn't running: done,
-                    // with no arm and no trigger. A stop for an idle heater left the BCU in Processing with
-                    // no Result for 25 s [WIRE]; the OCU checks heaterState first
-                    // and finishes the same way. Needs a fresh ClimateState (the wake GetAll, which arrives
-                    // before this reply, carries one); without one the stop goes out as before.
-                    if (HeaterAlreadyOff()) {
+                    // Window heating already as requested: done, with no arm and no trigger (see
+                    // HeaterAlreadyOff / HeaterAlreadyOn). A stop for an idle heater left the BCU in
+                    // Processing with no Result for 25 s [WIRE]. Needs a ClimateState since the command
+                    // began (the wake GetAll, which arrives before this reply, carries one); without one
+                    // the command goes out as usual.
+                    if (HeaterAlreadyOff() || HeaterAlreadyOn()) {
                         m_confirmed = true;
                         m_phase = CP_DONE;
                         if (m_wake_hold > 2) m_wake_hold = 2;
-                        ESP_LOGI(TAG, "%s OFF: seat/window heating is not running (heater state %u) — nothing to stop",
-                                 OpName(), (unsigned)m_hs_state);
+                        if (m_enable)
+                            ESP_LOGI(TAG, "%s ON: the requested heaters already run (heaters 0x%02x) — nothing to start",
+                                     OpName(), (unsigned)m_hs_heaters);
+                        else
+                            ESP_LOGI(TAG, "%s OFF: seat/window heating is not running (heater state %u) — nothing to stop",
+                                     OpName(), (unsigned)m_hs_state);
                         break;
                     }
                     if (!SendArm()) break;  // arm TX failed; the CP_PROFILE backstop re-arms
@@ -986,7 +986,9 @@ void VWeGolfBatteryControl::HandleClimateState(const uint8_t* body, uint16_t len
     const uint8_t hprev = m_hs_state;
     m_cs_state = climate;
     m_hs_state = cs.heaterState;
+    m_hs_heaters = cs.heaters;
     m_cs_age = 0;
+    m_cs_since_begin = true;
 
     if (reduced) {
         char running[48];
@@ -1029,6 +1031,7 @@ void VWeGolfBatteryControl::HandleClimateState(const uint8_t* body, uint16_t len
     HoldAbort(m_cs_abort, false, prev, climate);
     HoldAbort(m_hs_abort, true, hprev, cs.heaterState);
 
+    HeatNoteUpdate(cs.heaterState, cs.heaters);
     HeatConfirmMaybe(cs.heaterState, cs.heaters);
 }
 
@@ -1040,29 +1043,81 @@ uint8_t VWeGolfBatteryControl::HeatBits() const {
     return 0;
 }
 
+// Any of the heaters in `want` runs: the heater state is "running" with one of them on. The bits alone
+// don't count: heater bits with the heater state not running were seen with the ignition on (the car's
+// own switches).
+static bool HeatersRunning(uint8_t heaterState, uint8_t heaters, uint8_t want) {
+    return (heaters & want) != 0 && heaterState == bap::egolf::CS_RUNNING;
+}
+
 void VWeGolfBatteryControl::HeatConfirmMaybe(uint8_t heaterState, uint8_t heaters) {
     using namespace bap::egolf;
     if (!isHeatOp() || m_phase != CP_CONFIRM || m_confirmed) return;
     const uint8_t want = HeatBits();
-    const bool running = heaterState == CS_RUNNING;
+    const bool running = HeatersRunning(heaterState, heaters, want);
     if (m_enable) {
-        // Start: the heater state machine runs with at least one requested heater on. Heater bits while
-        // the heater state is not running were seen with the ignition on (the car's own switches), so
-        // the bits alone don't count.
-        if (!running || (heaters & want) == 0) return;
-        m_heat_missing = want & (uint8_t)~heaters;
+        // Start: the heater state machine runs with at least one requested heater on.
+        if (!running) return;
+        const uint8_t missing = want & (uint8_t)~heaters;
         char names[96];
         climateHeaterNames(heaters & want, names, sizeof(names));
-        ESP_LOGI(TAG, "%s ON: heater state running (%s)", OpName(), names);
+        ESP_LOGI(TAG, "%s ON: heater state %u (%s)", OpName(), (unsigned)heaterState, names);
+        if (missing) {
+            // Only some of the requested heaters started (e.g. the car drops the windscreen): note it
+            // if they are still off after kHeatNoteSecs.
+            m_heat_note_on = want & heaters;
+            m_heat_note_missing = missing;
+            m_heat_note_secs = kHeatNoteSecs;
+        }
     } else {
         // Stop: none of the requested heaters runs any more.
-        if (running && (heaters & want) != 0) return;
+        if (running) return;
         ESP_LOGI(TAG, "%s OFF: heater state %u, heaters 0x%02x", OpName(), (unsigned)heaterState,
                  (unsigned)heaters);
     }
     m_confirmed = true;
     m_phase = CP_DONE;
     if (m_wake_hold > 2) m_wake_hold = 2;  // release soon, small grace
+}
+
+void VWeGolfBatteryControl::HeatNoteUpdate(uint8_t heaterState, uint8_t heaters) {
+    if (m_heat_note_secs == 0) return;
+    if (!HeatersRunning(heaterState, heaters, m_heat_note_on)) {
+        // The heating the note reports as on has stopped (the car cut it, an abort, or its own controls)
+        // before any missing heater came on: send the note now (the next tick), so the user still learns
+        // what the start achieved. An abort follows with its own notification.
+        if (m_heat_note_secs > 1) {
+            m_heat_note_secs = 1;
+            ESP_LOGI(TAG, "Window heating stopped before the partial-start note: sending it now");
+        }
+        return;
+    }
+    const uint8_t came_on = m_heat_note_missing & heaters;
+    if (!came_on || !HeatersRunning(heaterState, heaters, came_on)) return;
+    m_heat_note_on |= came_on;
+    m_heat_note_missing &= (uint8_t)~came_on;
+    if (m_heat_note_missing == 0) {
+        m_heat_note_secs = 0;  // everything requested runs: nothing to note
+        ESP_LOGI(TAG, "Window heating: all requested heaters running");
+    }
+}
+
+void VWeGolfBatteryControl::HeatNoteTick() {
+    // Ticker1 (events task) while HeatNoteUpdate / Begin change the note from other tasks, without a
+    // lock like the rest of this class: take a copy and clear the note first, then send only a copy that
+    // still names a partial start (every cancel also clears the missing bits). This narrows the overlap
+    // but does not close it: a cancel or a new note in the same few instructions can still cost one
+    // wrong or missing info note, which is accepted.
+    if (m_heat_note_secs == 0 || --m_heat_note_secs > 0) return;
+    const uint8_t note_on = m_heat_note_on, note_missing = m_heat_note_missing;
+    m_heat_note_missing = 0;
+    if (note_on == 0 || note_missing == 0) return;
+    char on[96], off[96], msg[256];
+    bap::egolf::climateHeaterNames(note_on, on, sizeof(on));
+    bap::egolf::climateHeaterNames(note_missing, off, sizeof(off));
+    snprintf(msg, sizeof(msg), "Window heating on: %s; not started by the car: %s", on, off);
+    ESP_LOGW(TAG, "%s", msg);
+    MyNotify.NotifyString("info", "xvg.climate", msg);
 }
 
 void VWeGolfBatteryControl::HoldAbort(HeldAbort& h, bool heater, uint8_t prev, uint8_t now) {
@@ -1210,6 +1265,7 @@ void VWeGolfBatteryControl::ClearStatus() {
     for (auto& h : m_status_heard) h = false; // the next wake's GetAll is newer than anything before
     m_cs_state = 0xFF;                        // no climate notification for the first state at wake
     m_hs_state = 0xFF;
+    m_hs_heaters = 0;
     m_cs_age = 0xFF;
     if (m_ms_climate_state == nullptr) return;
     m_ms_climate_state->SetValue("no data");
@@ -1228,8 +1284,14 @@ bool VWeGolfBatteryControl::BapClimateAuthoritative() const {
 }
 
 bool VWeGolfBatteryControl::HeaterAlreadyOff() const {
-    return m_op == BC_WINDOW_HEAT && !m_enable &&
-           m_hs_state != 0xFF && m_cs_age <= kClimateFreshSecs && m_hs_state != bap::egolf::CS_RUNNING;
+    return m_op == BC_WINDOW_HEAT && !m_enable && m_cs_since_begin && m_hs_state != 0xFF &&
+           m_hs_state != bap::egolf::CS_RUNNING;
+}
+
+bool VWeGolfBatteryControl::HeaterAlreadyOn() const {
+    const uint8_t want = HeatBits();
+    return m_op == BC_WINDOW_HEAT && m_enable && m_cs_since_begin && want != 0 &&
+           m_hs_state == bap::egolf::CS_RUNNING && (m_hs_heaters & want) == want;
 }
 
 bool VWeGolfBatteryControl::RejectionText(char* out, size_t cap) const {
@@ -1416,8 +1478,8 @@ bool VWeGolfBatteryControl::SendArm() {
     //     immediate trigger runs a KNOWN op, like the OCU's setOperation(charge, clima, whFront,
     //     whRear): exactly one of cabin climate, window heating or charge is armed, and the window
     //     heater bits (operation2) are cleared for everything but window heating. The OCU never sends
-    //     climate and window heating in one write; combined, the car treats the window bit as an
-    //     automatic sub-option and drops it above 4 °C. Seat bits (PO_SEAT_*) are kept as stored, as
+    //     climate and window heating in one write; combined (the former profile option), the windscreen
+    //     heated only ~4 s on the car. Seat bits (PO_SEAT_*) are kept as stored, as
     //     the OCU does; this module never writes them.
     //   BC_SET_CURRENT: change ONLY maxCurrent; op is left as-is (this is a settings edit, not a
     //     start) — no trigger follows.
