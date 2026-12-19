@@ -1465,6 +1465,13 @@ void OvmsVehicleVWeGolf::SendOcuHeartbeat() {
 OvmsVehicle::vehicle_command_t OvmsVehicleVWeGolf::CommandClimateControl(bool enable) {
     // Delegated to the self-contained BatteryControl controller (vehicle_vwegolf_bat_ctrl.cpp):
     // spare-node NM wake + BAP command over KCAN, independent of the OCU 0x5A7 heartbeat.
+    if (!enable) {
+        // Stop the scheduled climate restart, as OvmsVehicle::CommandClimateControl does (this override
+        // replaces it): otherwise the restart switches climate back on within 10 s. Also when the OFF
+        // itself is refused as busy, so the restart doesn't keep switching it on.
+        m_climate_restart = false;
+        m_climate_restart_ticker = 0;
+    }
     return m_batctrl.Climate(enable) ? Success : Fail;
 }
 

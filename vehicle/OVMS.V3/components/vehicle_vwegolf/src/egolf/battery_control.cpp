@@ -99,7 +99,10 @@ size_t decodeProfileArray(const uint8_t* body, uint16_t bodyLen,
   const uint16_t startIndex   = largeIdx ? r.u16le() : r.u8();
   const uint16_t elementCount = largeIdx ? r.u16le() : r.u8();
   res.declared = elementCount;
+  res.recordAddr = recordAddr;
   if (!r.ok()) { res.malformed = true; if (result) *result = res; return 0; }
+  // RA0 and RA6 only: another record type read with the RA0 layout would give wrong values.
+  if (recordAddr != 0 && recordAddr != 6) { res.malformed = true; if (result) *result = res; return 0; }
 
   size_t count = 0;
   uint16_t i = 0;
@@ -115,7 +118,6 @@ size_t decodeProfileArray(const uint8_t* body, uint16_t bodyLen,
       p.operation2 = r.u8();
       p.maxCurrent = r.u8();
       p.targetChargeLevel = r.u8();
-      p.compact = true;
       if (!r.ok()) { res.malformed = true; break; }
     } else if (!readProfile(r, p)) {
       res.malformed = true;

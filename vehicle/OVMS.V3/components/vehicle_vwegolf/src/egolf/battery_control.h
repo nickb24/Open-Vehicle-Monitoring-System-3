@@ -236,9 +236,13 @@ inline bool decodeTimer(const uint8_t* rec, uint16_t len, Timer& out) {
 // TimerState (func 0x13): 2-byte body {enabledMask, expiredMask}; bit i => timer (i+1)
 // programmed/enabled. [FW+WIRE] Byte 1 is baphandler's bap_expired_timer [FW]: read 01 while a
 // timer-1 charge ran, 00 idle [WIRE]. Writes send 0x00 there.
+// Writes carry only the bits of timers 1-3: the e-Golf has three departure timers (the car's own
+// screen offers three, and the BCU's FunctionList has no timer 4 function, 0x17), so a timer 4 bit
+// is never written. Reads keep all four bits.
+constexpr uint8_t kTimerMaskWritable = 0x07;
 inline size_t encodeTimerState(uint8_t* out, size_t cap, uint8_t enabledMask) {
   if (cap < 2) return 0;
-  out[0] = (uint8_t)(enabledMask & 0x0F); out[1] = 0x00; return 2;
+  out[0] = (uint8_t)(enabledMask & kTimerMaskWritable); out[1] = 0x00; return 2;
 }
 inline bool timerEnabled(uint8_t stateByte, uint8_t slot /*1..4*/) {
   return (slot >= 1 && slot <= 4) && (stateByte & (1u << (slot - 1))) != 0;
@@ -366,9 +370,6 @@ struct Profile {
   char name[kProfileMaxName + 1] = {0};  // NUL-terminated for convenience
   bool nameTruncated = false;  // true if the on-wire name exceeded kProfileMaxName
   uint16_t position = 0;  // array position index (from a PosTransmit STATUS array)
-  // Decoded from a compact RecordAddr 6 element: only operation, operation2, maxCurrent and
-  // targetChargeLevel are real, everything else is zero. Never use one as a read-modify-write base.
-  bool compact = false;
 };
 
 // Encode a full profile record into `out` (capacity `cap`). Returns the number
@@ -389,6 +390,10 @@ struct ArrayResult {
   bool complete = false;     // decoded all `declared` records
   bool truncated = false;    // stopped because out[] (maxOut) filled first
   bool malformed = false;    // stopped on a bad record / header (or header too short)
+  // Record type from the header, the same for every element: 0 = full RA0 record, 6 = compact RA6
+  // (only operation, operation2, maxCurrent and targetChargeLevel are real, the rest is zero -- never a
+  // list entry or a read-modify-write base).
+  uint8_t recordAddr = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -406,9 +411,10 @@ struct ArrayResult {
 //   then, per element: [position (1 or 2 bytes) if PosTransmit] + record
 //
 // This decoder handles RecordAddr=0 (the 20-byte full record) and RecordAddr=6
-// (4 bytes: operation, operation2, maxCurrent, targetChargeLevel), which comes out
-// with Profile::compact set. Only the full format has been observed; baphandler
-// decodes RA0..RA7, but only ever writes RA0. Other record types are not modeled.
+// (4 bytes: operation, operation2, maxCurrent, targetChargeLevel); the record type
+// comes back in ArrayResult::recordAddr. Only the full format has been observed;
+// baphandler decodes RA0..RA7, but only ever writes RA0. Any other record type is
+// not modeled and the array is reported malformed (count 0).
 // The global "Optionen"/immediate profile is element 0; it holds the climate
 // target temperature and global charge limits.
 //
