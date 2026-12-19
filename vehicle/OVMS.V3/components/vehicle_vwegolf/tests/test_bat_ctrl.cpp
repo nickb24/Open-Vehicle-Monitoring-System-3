@@ -1899,6 +1899,27 @@ void test_start_refused() {
     for (int i = 3; i <= VWEGOLF_BATCTRL_WAKE_SECS + 3; i++) call_ticker1(v, i);
     CHECK(MyNotify.count == 0, "Processing, 49 58 01, heater running: confirmed with no notification");
     delete v;
+
+    // Climate the same way (seen on the car: a climate start while the car was in use, and one while
+    // plugged in without supply): processed, then 49 58 00 -> failed at once, one trigger, v.e.hvac off.
+    g_metrics = MetricStore{};
+    MyNotify = OvmsNotify{};
+    v = new OvmsVehicleVWeGolf();
+    processing = make_kcan_frame(v, BAP_STS_ID, {0x39, 0x58, 0x00});
+    result_off = make_kcan_frame(v, BAP_STS_ID, {0x49, 0x58, 0x00});
+    CHECK(v->CommandClimateControl(true) == Success, "climate start accepted");
+    arm_record(v, 0x04, 0x00);
+    inject_arm_echo(v);
+    CHECK(start_triggers(kcan(v)) == 1, "climate: one START trigger after the arm echo");
+    v->IncomingFrameCan3(&processing);
+    v->IncomingFrameCan3(&result_off);
+    for (int i = 0; i <= VWEGOLF_BATCTRL_WAKE_SECS + 1; i++) call_ticker1(v, i);
+    CHECK(start_triggers(kcan(v)) == 1, "climate: processed + 49 58 00 -> not re-sent");
+    CHECK(MyNotify.count == 1 && MyNotify.last_subtype == "xvg.climate" && MyNotify.last_value ==
+          "Climate command failed: not started by the car (it processed the start and reported it failed)",
+          "climate: failed at once, not started by the car");
+    CHECK(!hvac_on(), "climate: v.e.hvac stays off");
+    delete v;
 }
 
 // A window heating STOP while a fresh ClimateState says heating isn't running ends at once, with

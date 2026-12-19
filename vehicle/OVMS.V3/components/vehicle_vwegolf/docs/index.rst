@@ -139,7 +139,8 @@ Cabin Climate Control
   about 10 s after the start (at once if the heating stops before that)
 * Window heating and climate run side by side: switching climate on or off does not stop window heating, and
   switching window heating on or off does not stop climate
-* Every climate start clears any window heating option stored in the car. The former
+* Every climate or charge start, and a charge current change while charging, clears any window heating option
+  stored in the car. The former
   ``xvg charge profile set 0 frontwindow`` setting has been removed
 * On some cars the car switches the windscreen heating off after about 5 s while the rear window keeps heating.
   This was seen on one car and comes from the car's climate control unit, not from OVMS; other e-Golfs have
@@ -173,6 +174,9 @@ Furthermore to make it compatible with climate control:
 * Climate, charge start / stop and charge current commands run one at a time, as each one goes through the same
   profile in the car. A command sent while another is still running (usually a few seconds) is refused with an
   alert, e.g. "Charge refused: a Climate command is still running — try again shortly"
+* A climate, charge or window heating start that the car accepts and then reports as failed (e.g. climate while
+  the car is in use) ends at once with "not started by the car (it processed the start and reported it failed)";
+  it is not sent again
 
 Charge current limit accepts any whole amp value from 2A to 32A (32A = Max). The car's own screen only
 offers 5A, 10A, 13A and Max and shows any other value as 10A (display only); the car charges with the
