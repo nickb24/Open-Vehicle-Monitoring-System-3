@@ -1,6 +1,20 @@
 Open Vehicle Monitor System v3 - Change log
 
 ????-??-?? ???  ???????  OTA release
+- Hyundai Ioniq vFL: sleep mode, all polling stops while the car is switched off and not charging,
+    so the OVMS no longer keeps the car's control units awake. The car state is detected by the
+    standard 12V battery monitor (now enabled for this vehicle): the DC/DC converter charges the
+    12V battery while the car is on or charging. v.e.charging12v now reflects the real 12V
+    charging state, so the 12V reference voltage is taken correctly after charging.
+    Enabled by default; to restore continuous polling: config set xhi sleep.enable no
+    Settings are also available on the Features page (Hyundai Ioniq vFL → Features → Sleep Mode).
+    !! Take care to calibrate your 12V readings (Config → Vehicle → 12V Monitor) !!
+  New metric:
+    xhi.sleep                         -- Sleep mode active (polling stopped)
+  New config:
+    [xhi] sleep.enable                -- Stop polling while the car is off (bool, default: yes)
+    [xhi] sleep.v12on                 -- 12V monitor charging level (V, default: 13.3)
+    [xhi] sleep.delay                 -- Idle seconds before polling stops (default: 120)
 - Server V3 (MQTT):
     - Emit V3-specific app connection events alongside `app.connected`/`app.disconnected` and listen
       only to `server.v3.app.*` so V2 app connects do not trigger V3 metric transmissions.
@@ -13,6 +27,7 @@ Open Vehicle Monitor System v3 - Change log
   New events:
     server.v2.app.connected          -- one or more remote V2 apps have connected
     server.v2.app.disconnected       -- no remote V2 apps are currently connected
+- Nissan Leaf: car on is detected from the ready lamp (0x50d byte 2 bits 7-6) for every model year.
 - Nissan Leaf ZE1: car on is detected from the ready lamp.
 - smart EQ: replaced hardcoded 13.1 V threshold for 12V charging detection and ADC calibration
     with config `[xsq] 12v.chg.threshold` (float, default: 13.10 V), configurable via sliders
@@ -24,6 +39,20 @@ Open Vehicle Monitor System v3 - Change log
     xvg.charge ("... refused: a Climate command is still running — try again shortly") instead of
     re-arming the car's profile under the running one. A command that times out while the car still
     reports it as processing says so in its failure alert.
+- VW e-Golf: remote window heating as a command of its own, as in the car's own remote control.
+    "xvg windowheat on|off" heats the windscreen and the rear window, also while climate runs.
+    "front" or "rear" switches one window only (experimental). A command is done when the car reports
+    the heater as running (on) or stopped (off). If the heaters are already in the requested state,
+    the command is done at once and OVMS sends nothing to the car. If the car starts only some of the
+    heaters, an info notification on xvg.climate names the others. Climate and charge starts clear the
+    window heating setting in the car's profile 0. The profile 0 setting "frontwindow" ("fw") is
+    removed; use xvg windowheat. If the car accepts a climate, charge or window heating start and then
+    reports it as failed, the command ends at once with "not started by the car". OVMS no longer sends
+    it again until the timeout.
+  New command:
+    xvg windowheat on|off [both|front|rear]           -- remote window heating (default both)
+  Removed command option:
+    xvg charge profile set 0 frontwindow|fw on|off    -- replaced by xvg windowheat
 - Nissan Leaf: lock and unlock check the vehicle PIN (config password/pin), for every model year.
     They are refused when no PIN is set.
 - Nissan Leaf (not ZE1): body commands through the BCM on the CAR bus.

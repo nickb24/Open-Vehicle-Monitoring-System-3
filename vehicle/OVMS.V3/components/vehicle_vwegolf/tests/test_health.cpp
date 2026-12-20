@@ -1,5 +1,5 @@
-// test_health.cpp — battery health (group A): the 74CB / 51E0 decoder (egolf/bms.*) with the reference vector from
-// the owner's car, and the read schedule in vehicle_vwegolf_obd.cpp: after 5 min of charging, at most every 12 h,
+// test_health.cpp — battery health: the 74CB / 51E0 decoder (egolf/bms.*) with the reference vector from
+// a real car, and the read schedule in vehicle_vwegolf_obd.cpp: after 5 min of charging, at most every 12 h,
 // one retry after a failure, never automatically in ON, the clock rule, `xvg obd read`, the gate cancelling a
 // request in flight, the metrics, the stored precise value and the variant proven by capacity.
 
@@ -51,7 +51,7 @@ static std::string hex(const char* s) {
     return out;
 }
 
-// 74CB from the owner's car (reference, 2026-11-28): 98.50 Ah, 88 cell groups.
+// 74CB reply of a real 300: 98.50 Ah, 88 cell groups.
 static const std::string k74cb = hex(
     "26 7A 00 58 "
     "A6 A6 A6 A6 A6 A7 A5 A5 A4 A6 A7 A6 A6 A7 A6 A5 A8 A7 A7 A6 A5 A5 A5 A4 A6 A6 A7 A6 "
@@ -838,7 +838,7 @@ static void test_health_variant() {
     MyConfig = OvmsConfig{};
 }
 
-// 74BE from the owner's car (2026-12-13): parked 2282.97 days, 543.53 full (23.8 %), 0 empty, cold 396.27, hot 26.28.
+// 74BE reply of a real 300: parked 2282.97 days, 543.53 full (23.8 %), 0 empty, cold 396.27, hot 26.28.
 static const std::string k74be = hex(
     "74 BE 06 08 30 "
     "00 00 00 00 00 00 00 00 00 00 28 F0 00 00 00 00 00 00 00 00 00 00 00 00 "
