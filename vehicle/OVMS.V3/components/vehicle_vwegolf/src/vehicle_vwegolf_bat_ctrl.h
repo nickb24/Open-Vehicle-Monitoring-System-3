@@ -198,8 +198,6 @@ class VWeGolfBatteryControl {
     // control unit: <name> (error 0xNN)" into out and return true. Used for the failure notification
     // and by the CLI commands.
     bool RejectionText(char* out, size_t cap) const;
-    // TimerState byte 1 (expired-timer mask, bit i = timer i+1), as last cached with the enable mask.
-    uint8_t TimerExpiredMask() const { return m_timer_expired; }
 
     // Per-second tick, forwarded from OvmsVehicleVWeGolf::Ticker1. Holds the NM-wake bridge
     // and backstops lost replies. bus_alive = KCAN has had live traffic within the timeout.
@@ -400,7 +398,6 @@ class VWeGolfBatteryControl {
     bool     m_timer_seen[kNumTimers]  = {};        // slot i has broadcast a record at least once
     uint8_t  m_timer_mask       = 0;                // cached TimerState enable mask (bits 0..3)
     bool     m_timer_mask_seen  = false;            // the enable mask has been cached at least once
-    uint8_t  m_timer_expired    = 0;                // cached TimerState byte 1 (expired-timer mask)
     uint8_t  m_timer_slot       = 0;                // SET/ENABLE target slot (1..4)
     bap::egolf::Timer m_timer_write;                // SET: the record to write
     bool     m_timer_write_record = false;          // SET writes a record; ENABLE does not

@@ -1821,13 +1821,8 @@ void OvmsVehicleVWeGolf::CommandListTimers(OvmsWriter* writer) {
             size_t l = strlen(days);
             snprintf(days + l, sizeof(days) - l, " %02u.%02u.20%02u", t.day, t.month, t.year);
         }
-        writer->printf("  %u  %-3s  %02u:%02u  %-18s  %u", i + 1, en, t.hour, t.minute, days, t.refId);
-        if (t.chargeSchedule || t.climateSchedule)  // record byte 7, always 0 on the e-Golf so far
-            writer->printf("  (schedule charge %u climate %u)", t.chargeSchedule, t.climateSchedule);
-        writer->puts("");
+        writer->printf("  %u  %-3s  %02u:%02u  %-18s  %u\n", i + 1, en, t.hour, t.minute, days, t.refId);
     }
-    if (mask_seen && m_batctrl.TimerExpiredMask())
-        writer->printf("Expired timer mask (TimerState byte 1): 0x%x\n", m_batctrl.TimerExpiredMask());
     writer->puts("Profile = the bound charge location (see 'xvg charge profile list'); it supplies the");
     writer->puts("target SoC / current / temperature the timer charges or climatises to.");
 }

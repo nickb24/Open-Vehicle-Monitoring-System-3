@@ -172,8 +172,7 @@ inline float rawToTemp(uint8_t raw) { return rawToDeciDegC(raw) / 10.0f; }
 //   [6] refId = assigned profile posId (0 = global "Optionen", 1.. = charge
 //       locations). The fired timer sources its target SoC / maxCurrent /
 //       temperature from THIS profile -- it is NOT a charge/climate mode.
-//   [7] chargeSchedule (high nibble) | climateSchedule (low nibble) [FW: baphandler bap_timer1_stm].
-//       Read only: writes send 0x00, as baphandler does (always 0x00 on the e-Golf so far).
+//   [7] 0x00 pad (chargeSchedule/climateSchedule are hard-zero on the e-Golf)
 // Firmware: DSICarHybrid.setBatteryControlTimer(id,y,m,d,h,min,weekdays,refId);
 // refId proven via BatterManagerMainController.assignProfileToTimer().
 
@@ -206,8 +205,6 @@ struct Timer {
   uint8_t minute = 0;
   uint8_t weekdays = 0;  // Weekday bitmask
   uint8_t refId = 0;     // assigned profile posId (0 = global "Optionen")
-  uint8_t chargeSchedule = 0;   // [7] high nibble (decode only)
-  uint8_t climateSchedule = 0;  // [7] low nibble (decode only)
   // [0:2] is a next-fire date. Observed: one-shot timers carry the date; recurring
   // timers carry 0xFF/0xFF/0xFF (they fire by weekday, no single date). NB the
   // timer's enable/disable is a SEPARATE message (func 0x13 TimerState), not this
@@ -230,13 +227,11 @@ inline bool decodeTimer(const uint8_t* rec, uint16_t len, Timer& out) {
   out = Timer();
   out.year = rec[0]; out.month = rec[1]; out.day = rec[2];
   out.hour = rec[3]; out.minute = rec[4]; out.weekdays = rec[5]; out.refId = rec[6];
-  out.chargeSchedule = (uint8_t)(rec[7] >> 4); out.climateSchedule = (uint8_t)(rec[7] & 0x0F);
   return true;
 }
 
-// TimerState (func 0x13): 2-byte body {enabledMask, expiredMask}; bit i => timer (i+1)
-// programmed/enabled. [FW+WIRE] Byte 1 is baphandler's bap_expired_timer [FW]: read 01 while a
-// timer-1 charge ran, 00 idle [WIRE]. Writes send 0x00 there.
+// TimerState (func 0x13): 2-byte body {enabledMask, 0x00}; bit i => timer (i+1)
+// programmed/enabled. [FW+WIRE]
 // Writes carry only the bits of timers 1-3: the e-Golf has three departure timers (the car's own
 // screen offers three, and the BCU's FunctionList has no timer 4 function, 0x17), so a timer 4 bit
 // is never written. Reads keep all four bits.

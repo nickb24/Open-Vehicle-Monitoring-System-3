@@ -2622,13 +2622,6 @@ void test_status_extra_fields() {
     climateStateName(CS_ABORT_POWER_REDUCTION, s, sizeof(s));
     CHECK(strcmp(s, "aborted: power reduction") == 0, "climate state power reduction (seen on the car)");
 
-    Timer t;
-    const uint8_t rec[8] = {0xff, 0xff, 0xff, 0x08, 0x1e, 0x3e, 0x01, 0x21};
-    CHECK(decodeTimer(rec, 8, t) && t.chargeSchedule == 2 && t.climateSchedule == 1, "timer byte 7 nibbles");
-    uint8_t enc[8];
-    encodeTimer(enc, sizeof(enc), t);
-    CHECK(enc[7] == 0x00, "timer writes still send byte 7 = 0x00");
-
     g_metrics = MetricStore{};
     MyNotify = OvmsNotify{};
     auto* v = new OvmsVehicleVWeGolf();
@@ -2650,12 +2643,6 @@ void test_status_extra_fields() {
     tick_secs(v, 20);
     CHECK(MyNotify.count == 1, "heater state running -> ignition on: no notification");
     CHECK(!bool_metric("xvg.v.env.heated_rear_window"), "rear window metric clears with the bit");
-
-    // TimerState byte 1 (expired mask) is cached with the enable mask.
-    inject_bap_status(v, FUNC_TIMER_STATE, {0x03, 0x01});
-    CHECK(v->test_batctrl().TimerExpiredMask() == 0x01, "TimerState 03 01 -> expired mask 0x1");
-    inject_bap_status(v, FUNC_TIMER_STATE, {0x03, 0x00});
-    CHECK(v->test_batctrl().TimerExpiredMask() == 0x00, "TimerState 03 00 -> expired mask 0");
     delete v;
 }
 

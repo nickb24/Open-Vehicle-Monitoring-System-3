@@ -1314,7 +1314,6 @@ void VWeGolfBatteryControl::UpdateTimerCache(const bap::Element& el) {
     if (el.func == bap::egolf::FUNC_TIMER_STATE) {
         if (el.bodyLen < 1 || el.body == nullptr) return;
         m_timer_mask = (uint8_t)(el.body[0] & 0x0F);
-        m_timer_expired = el.bodyLen >= 2 ? (uint8_t)(el.body[1] & 0x0F) : 0;
         m_timer_mask_seen = true;
     } else {
         uint8_t slot = bap::egolf::timerSlotForFunc(el.func);
