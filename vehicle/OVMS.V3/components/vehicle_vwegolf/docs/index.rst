@@ -322,10 +322,9 @@ Time                                             Data
 ================================================ ======================================================
 Each minute                                      Battery management mode and the energy into the
                                                  battery. During an AC charge also the mains values
-5 minutes after the start of a charge, at most   Battery health, lifetime counters, parked time,
-one time in 12 hours                             capacity history, insulation and current limits
-5 minutes after the start of a charge, then      All cell voltages and module temperatures
-each 10 minutes
+After 5 minutes, at most one time in 12 hours    Battery health, lifetime counters, parked time,
+                                                 capacity history, insulation and current limits
+After 5 minutes, then each 10 minutes            All cell voltages and module temperatures
 ================================================ ======================================================
 
 ``xvg.b.bms.mode`` shows the battery management mode: 0 standby, 1 HV active, 2 balancing, 3 or 4 external
