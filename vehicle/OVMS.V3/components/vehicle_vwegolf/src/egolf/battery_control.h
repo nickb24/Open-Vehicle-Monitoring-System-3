@@ -88,18 +88,6 @@ enum ProfileOperation : uint8_t {
   PO_CHARGING      = 0x01,  // charge at this location
   PO_CLIMATE       = 0x02,  // climatise (preconditioning)
   PO_ALLOW_BATTERY = 0x04,  // climatise without external supply (use HV battery)
-  // Upper bits per the MIB2 firmware (org.dsi.ifc.carhybrid.BatteryControlProfileOperation field
-  // order: charge, climate, climateWithoutExternalSupply, autoDefrost, seatHeaterFrontLeft,
-  // seatHeaterFrontRight, seatHeaterRearLeft, seatHeaterRearRight). The OCU's setOperation() keeps
-  // them as stored, and so does this module: it never writes them. Seat bits written to profile 0
-  // were stored but did not start the seat heaters on the car. [FW]
-  PO_AUTO_DEFROST  = 0x08,  // automatic defrost
-  PO_SEAT_FL       = 0x10,  // seat heater front left
-  PO_SEAT_FR       = 0x20,  // seat heater front right
-  PO_SEAT_RL       = 0x40,  // seat heater rear left
-  PO_SEAT_RR       = 0x80,  // seat heater rear right
-  PO_SEAT_MASK     = 0xF0,
-  PO_SEAT_FRONT    = PO_SEAT_FL | PO_SEAT_FR,
 };
 
 // ⚠⚠ HARD SAFETY LIMIT — the BCU must NEVER be written a maxCurrent above 0x20 (32 A). A higher

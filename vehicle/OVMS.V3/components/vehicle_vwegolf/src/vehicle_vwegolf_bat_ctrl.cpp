@@ -1478,7 +1478,7 @@ bool VWeGolfBatteryControl::SendArm() {
     //     whRear): exactly one of cabin climate, window heating or charge is armed, and the window
     //     heater bits (operation2) are cleared for everything but window heating. The OCU never sends
     //     climate and window heating in one write; combined (the former profile option), the windscreen
-    //     heated only ~4 s on the car. Seat bits (PO_SEAT_*) are kept as stored, as
+    //     heated only ~4 s on the car. Seat bits (upper operation bits) are kept as stored, as
     //     the OCU does; this module never writes them.
     //   BC_SET_CURRENT: change ONLY maxCurrent; op is left as-is (this is a settings edit, not a
     //     start) — no trigger follows.
