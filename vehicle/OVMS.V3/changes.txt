@@ -110,8 +110,8 @@ Open Vehicle Monitor System v3 - Change log
     of each of the 88 cell groups, the estimated state of health (capacity / capacity when new, needs
     the battery variant) and the precise state of health once VW's measurement procedure has been
     done (kept with its date, used for v.b.soh while at most 6 months old). Read 5 minutes into a
-    charge, at most every 12 hours. Sets v.b.soh and v.b.cac. The values OVMS stores for the car are
-    cleared when the module sees another car's VIN.
+    charge, at most every 12 hours. Sets v.b.soh and v.b.cac. The stored variant, precise state of
+    health and read time are cleared when the module sees another car's VIN.
   New config:
     [xvg] soh.precise, health.last, car.id (set by the module)
   New metrics:
