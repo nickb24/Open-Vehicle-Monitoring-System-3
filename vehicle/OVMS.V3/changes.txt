@@ -1,6 +1,68 @@
 Open Vehicle Monitor System v3 - Change log
 
 ????-??-?? ???  ???????  OTA release
+- smart EQ: added UDS Diagnostic Trouble Code (DTC) reader, decoder and clearer (`xsq dtc`)
+    plus dedicated Web UI page (`/xsq/dtc`, Vehicle → DTC Scanner) covering 16 smart 453 EQ ECUs
+    (BMS, EVC, INV/PEB, OBL/BCB, BCM, Cluster, ClimBox, EPS, SCU, BIC, HU, VSP, WSU, TCU, ACC,
+    CSHV) with SAE code formatting, fault & failure type descriptions, status flags, extended
+    data (`1906` mileage/aging/occurrence) and DTC clearing (`14FFFFFF`).
+    By default only DTCs with status `active` are displayed; other UDS status flags can be
+    enabled via `[xsq] dtc.<status_flag_text> = yes`, and `xsq dtc clear` (plus the Web UI
+    clear button) requires `[xsq] dtc.clear = yes`.
+  New commands:
+    xsq dtc [read [ecu|all]]          -- Read and decode UDS DTCs with fault descriptions
+    xsq dtc list                      -- List supported smart EQ ECUs
+    xsq dtc ext <ecu> <dtc_hex>       -- Read extended DTC data (mileage, aging, occurrence)
+    xsq dtc clear <ecu|all>           -- Clear stored DTCs on one or all ECUs (requires [xsq] dtc.clear = yes)
+    xsq dtc json [ecu|all]            -- Read decoded DTCs in JSON format
+  New config:
+    [xsq] dtc.active                  -- Show DTCs with status `active` (bool, default: yes)
+    [xsq] dtc.thisCycle               -- Show DTCs with status `thisCycle` (bool, default: no)
+    [xsq] dtc.pending                 -- Show DTCs with status `pending` (bool, default: no)
+    [xsq] dtc.confirmed               -- Show DTCs with status `confirmed` (bool, default: yes)
+    [xsq] dtc.notCompClear            -- Show DTCs with status `notCompClear` (bool, default: no)
+    [xsq] dtc.failedSinceClear        -- Show DTCs with status `failedSinceClear` (bool, default: no)
+    [xsq] dtc.notCompCycle            -- Show DTCs with status `notCompCycle` (bool, default: no)
+    [xsq] dtc.warningLamp             -- Show DTCs with status `warningLamp` (bool, default: yes)
+    [xsq] dtc.none                    -- Show DTCs with status `none` (0x00) (bool, default: no)
+    [xsq] dtc.clear                   -- Allow clearing DTCs via `xsq dtc clear` and Web UI (bool, default: no)
+- CAN: new subcommand "full" for the bus reset command, to also remove the acceptance filter and detach
+    the DBC file. Without "full", a reset keeps both.
+  New command:
+    can <bus> reset full              -- Reset bus including its runtime configuration
+- Vittil crash reports: optional component (CONFIG_OVMS_COMP_VITTIL, off by default). A module that
+    crashes sends a summary of the crash on its next boot to a Vittil project, where it is shown
+    decoded. Runs beside the module's own crash record (boot status), which is unchanged.
+    See components/ovms_vittil/README.md and the user guide (Vittil Crash Reports).
+  New config:
+    [vittil] key                      -- Project key for this module (default: the build's key)
+- Vittil crash reports: core dumps on a module with no coredump partition. Built with
+    CONFIG_ESP32_ENABLE_COREDUMP_TO_FLASH=y and CONFIG_VITTIL_COREDUMP_NVS=y, such a module
+    keeps the dump in the NVS partition (16 KiB, cut to fit) and sends it on the
+    next boot. app_main() is unchanged: the dump is moved to RAM and the partition erased before NVS
+    starts. A crash erases the Wi-Fi calibration NVS holds, which is made again. A module with a
+    coredump partition always uses that. Off by default.
+- VW e-Golf: OVMS checks the car before a remote start and says what is missing, instead of sending
+    the start and reporting a general error. Climate, window heating and charge starts are refused
+    while the ignition is on. A charge start also needs the charge cable plugged in and locked (OVMS
+    waits approximately 5 s for the lock after the wake). If something is missing, OVMS does not
+    change profile 0 and does not send the start. If the car reports a charge start as failed and the
+    charging station gives no power, the alert says so. Alerts on xvg.climate / xvg.charge, e.g.
+    "Charge command failed: the charge cable is not locked".
+- VW e-Golf: more GPS data from the car: satellites, precision, signal quality, altitude, direction and GPS time
+    (v.p.satcount, v.p.gpshdop, v.p.gpssq, v.p.altitude, v.p.direction, v.p.gpstime). Saved locations, the parking
+    position and the theft alert now also work without the GPS of the modem, while the car is awake. The theft
+    alert is on by default ([vehicle] flatbed.alarmdistance, 500 m, 0 = off).
+    v.p.gpslock now needs a real GPS fix, and without a fix the last position is kept.
+    If the GPS of the modem is enabled, it is used while it has a fix, otherwise the car's (v.p.gpsmode "CAR").
+- smart EQ: added ED4scan Data web UI page (`/xsq/ed4scan`, Vehicle → ED4scan Data) displaying
+    live BMS, EVC and OBL diagnostic data analogous to `xsq ed4scan` (serial/ident numbers, SOH,
+    HV contactor cycles, SOC kernel & recalibration, battery state, 12V DCDC, OBL charger/leakage,
+    plus tabbed cell voltage/resistance and cell temperature DataTables with user-unit conversion
+    and BMS alert indicators using the OVMS web metrics framework). 
+    The webUI is analogous to the CLI: xsq ed4scan
+- Nissan Leaf: v.e.drivemode reports 0 D, 1 Eco, 2 B-Mode, 3 B-Mode with Eco.
+    Eco needs the model year set to 2013 or later, or ZE1.
 - Hyundai Ioniq vFL: sleep mode, all polling stops while the car is switched off and not charging,
     so the OVMS no longer keeps the car's control units awake. The car state is detected by the
     standard 12V battery monitor (now enabled for this vehicle): the DC/DC converter charges the
@@ -29,11 +91,21 @@ Open Vehicle Monitor System v3 - Change log
     server.v2.app.disconnected       -- no remote V2 apps are currently connected
 - Nissan Leaf: car on is detected from the ready lamp (0x50d byte 2 bits 7-6) for every model year.
 - Nissan Leaf ZE1: car on is detected from the ready lamp.
+- VW e-Up: "wakeup" and "charge stop" now report failures. Failures of scheduled climate starts are only
+    notified once. The command to turn climate control off is no longer rejected with SOC below 20%
+    on battery.
 - smart EQ: replaced hardcoded 13.1 V threshold for 12V charging detection and ADC calibration
     with config `[xsq] 12v.chg.threshold` (float, default: 13.10 V), configurable via sliders
     in the ADC (`/xsq/adc`) and Trickle Charge (`/xsq/trickle`) web UI pages.
   New config:
     [xsq] 12v.chg.threshold           -- 12V charging detection & ADC calibration voltage threshold (12.70–14.30 V, default: 13.10 V)
+- VW e-Golf: v.b.energy.used and v.b.energy.recd are no longer set. They were read from 0x2AF bytes 4-7,
+    which the car leaves at 0. The v.b.energy.*.total metrics are not affected.
+- VW e-Golf: lock and unlock now report that they are not available (they reported success, but the car
+    did not react). The command to fold the mirrors is removed: there is no evidence that the car
+    supports it.
+  Removed command:
+    xvg fold_mirrors
 - VW e-Golf: remote climate, charge start / stop and charge current commands run one at a time. A
     command sent while another is still running is refused with an alert on xvg.climate /
     xvg.charge ("... refused: a Climate command is still running — try again shortly") instead of
@@ -73,12 +145,17 @@ Open Vehicle Monitor System v3 - Change log
     not seen on a car yet read "unknown error (error 0xNN)". Console commands (charge profile / timer) rejected by the car say so instead of
     "The vehicle did not respond".
 - VW e-Golf: charge values stay live while the car charges with KCAN asleep (AC charging). The module
-    now also listens on FCAN (can2, listen-only, never transmits) and uses it only while KCAN is
-    silent: SoC, pack current / voltage / power, charge current / power, charging state, type and
-    time to full, pack temperature and energy content, and the battery control unit's plug /
-    charge / climate status. An MCP2515 hardware filter passes only these frames (about 70 of
-    FCAN's ~900 frames/s); it is set again whenever can2 restarts. The range estimate is not
-    included and keeps its last value until KCAN wakes up.
+    now also listens on FCAN (can2, listen-only, never transmits) and uses it while KCAN is
+    silent (0x191 also while KCAN is awake, see the next entry): SoC, pack current /
+    voltage / power, charge current / power, charging state, type and time to full, pack temperature
+    and energy content, and the battery control unit's plug / charge / climate status. An MCP2515
+    hardware filter passes only these frames (about 70 of FCAN's ~900 frames/s); it is set again
+    whenever can2 restarts. The range estimate is not included and keeps its last value until KCAN
+    wakes up.
+- VW e-Golf: battery current, voltage and power (0x191), and the charge current and power taken from
+    them, now always come from FCAN (can2), as some cars don't send this frame on KCAN. Without can2
+    connected they no longer update, and v.c.voltage stays at the last known battery voltage (0 V if
+    there is none) during a charge when there are no mains values.
 - Nissan Leaf, model year set to 2013 or later (not ZE1):
     - Car on is detected from the ready lamp (0x50d). Since the CAN2 filter was added, v.e.on was only
       set when shifting to D or R and the trip counters were not reset.
@@ -107,7 +184,7 @@ Open Vehicle Monitor System v3 - Change log
     xvg.v.c.bcu.mode                 -- charge mode (off, AC, DC, conditioning, ...)
     xvg.v.c.bcu.state                -- charge state (idle, running, completed, aborted: <reason>, ...)
     xvg.v.c.bcu.remaining            -- remaining charge time in minutes (-1 = none)
-    xvg.v.c.bcu.startreason          -- what started the charge (timer 1-4, immediately, ...)
+    xvg.v.c.bcu.startreason          -- what started the charge (timer 1-3, immediately, ...)
     xvg.v.c.bcu.raw                  -- charge status bytes (diagnosis)
     xvg.v.c.plug.state               -- plugged / unplugged
     xvg.v.c.plug.supply              -- power supply state (inactive, active, charging station connected)

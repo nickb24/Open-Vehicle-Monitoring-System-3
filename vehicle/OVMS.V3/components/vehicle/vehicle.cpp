@@ -433,23 +433,37 @@ void OvmsVehicle::CheckPreconditionSchedule()
           return;
         }
 
+        m_climate_retry = false;
         vehicle_command_t result = CommandClimateControl(true);
 
-        if (result == Success)
+        if (result == Success || m_climate_retry)
           {
           m_climate_restart = true;
           m_climate_restart_ticker = duration - 1; // Subtract 1 minute for ticker countdown
           m_precondition_last_triggered_day = current_day;
           m_precondition_last_triggered_hour = current_hour;
           m_precondition_last_triggered_min = current_min;
-          ESP_LOGI(TAG, "Precondition activated successfully");
-          MyNotify.NotifyString("info", "climatecontrol.schedule",
-                                "Scheduled precondition started");
           }
         else
           {
           m_climate_restart = false;
           m_climate_restart_ticker = 0;
+          }
+
+        if (result == Success)
+          {
+          ESP_LOGI(TAG, "Precondition activated successfully");
+          MyNotify.NotifyString("info", "climatecontrol.schedule",
+                                "Scheduled precondition started");
+          }
+        else if (m_climate_retry)
+          {
+          ESP_LOGW(TAG, "Failed to activate precondition (result=%d), retrying for %d min", result, duration);
+          MyNotify.NotifyString("error", "climatecontrol.schedule",
+                                "Scheduled precondition failed to start, retrying");
+          }
+        else
+          {
           ESP_LOGE(TAG, "Failed to activate precondition (result=%d)", result);
           MyNotify.NotifyString("error", "climatecontrol.schedule",
                                 "Scheduled precondition failed to start");
@@ -709,12 +723,18 @@ void OvmsVehicle::ShuttingDown()
   entry.MsgID = 0;
   xQueueSendToFront(m_vqueue, &entry, 0);
 
-  if (MyConfig.GetParamValueBool("vehicle", "can.autooff", true))
+  bool autooff = MyConfig.GetParamValueBool("vehicle", "can.autooff", true);
+  canbus* busses[] = { m_can1, m_can2, m_can3, m_can4 };
+  for (int i = 0; i < 4; i++)
     {
-    if (m_can1 && m_autopoweroff[0]) m_can1->SetPowerMode(Off);
-    if (m_can2 && m_autopoweroff[1]) m_can2->SetPowerMode(Off);
-    if (m_can3 && m_autopoweroff[2]) m_can3->SetPowerMode(Off);
-    if (m_can4 && m_autopoweroff[3]) m_can4->SetPowerMode(Off);
+    if (!busses[i])
+      continue;
+    if (autooff && m_autopoweroff[i])
+      busses[i]->SetPowerMode(Off);
+    // Bus not powered off: remove settings left by the vehicle, e.g. the acceptance filter. A stopped bus isn't
+    // started by this. Not necessary on a module shutdown, buses kept running must not be disturbed then (see #980).
+    else if (!MyBoot.IsShuttingDown())
+      busses[i]->Reset(canbus::reset::full);
     }
 
 #endif

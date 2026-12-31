@@ -470,70 +470,323 @@ void test_vin_0x6B4() {
     delete v;
 }
 
-void test_gps_0x486() {
-    printf("\ntest_gps_0x486\n");
-
-    // Real frame from kcan-can3-clima_on_off.crtd, verified against hardware GPS.
-    // lat_raw = 0x0395cc6d → 60148845 * 1e-6 = 60.148845°N
-    // lon_raw = 0x00e7b586 → 15185286 * 1e-6 = 15.185286°E
-    // bit55 (d[6] MSB) = 0 → North, bit56 (d[7] bit0) = 0 → East
-    {
-        auto* v = make_vehicle();
-        auto f = make_frame(0x486, {0x6d, 0xcc, 0x95, 0x33, 0xac, 0x3d, 0x07, 0xd0});
-        v->IncomingFrameCan3(&f);
-        CHECK(near(StandardMetrics.ms_v_pos_latitude->AsFloat(),  60.148845f, 0.000001f),
-              "Latitude  60.148845°N from real capture");
-        CHECK(near(StandardMetrics.ms_v_pos_longitude->AsFloat(), 15.185286f, 0.000001f),
-              "Longitude 15.185286°E from real capture");
-        CHECK(StandardMetrics.ms_v_pos_gpslock->AsBool(), "gpslock true for valid frame");
-        delete v;
+static void gps_send(OvmsVehicleVWeGolf* v, uint32_t id, uint64_t bits) {
+    auto f = make_frame(id, {0, 0, 0, 0, 0, 0, 0, 0});
+    f.data.u64 = bits;
+    v->IncomingFrameCan3(&f);
+}
+// 0x484: DOP values in steps of 0.025 (10 bits, wrap like in the car), heading in steps of 0.1 degrees.
+static void gps_precision(OvmsVehicleVWeGolf* v, uint64_t hdop, uint64_t vdop, uint64_t pdop, uint64_t heading = 0) {
+    gps_send(v, 0x484, (vdop & 1023) | (hdop & 1023) << 20 | (pdop & 1023) << 40 | heading << 50 | 1ULL << 62);
+}
+static void gps_precision_good(OvmsVehicleVWeGolf* v, uint64_t heading = 0) {
+    gps_precision(v, 36, 48, 60, heading);  // HDOP 0.9, VDOP 1.2, PDOP 1.5
+}
+// 0x485 with the altitude in steps of 2 m from -500 m.
+static void gps_time(OvmsVehicleVWeGolf* v, uint64_t utc, uint64_t altitude = 267) {
+    gps_send(v, 0x485, altitude << 20 | utc << 32);
+}
+// 0x486; the position is 60.148845 / 15.185286, negative for south / west.
+static void gps_position(OvmsVehicleVWeGolf* v, uint64_t fix, uint64_t sats, bool south = false, bool west = false) {
+    gps_send(v, 0x486, 60148845ULL | 15185286ULL << 27 | (uint64_t)south << 55 | (uint64_t)west << 56 | sats << 57 |
+                           fix << 62);
+}
+static void gps_precision_placeholder(OvmsVehicleVWeGolf* v) {
+    auto f = make_frame(0x484, {0xfe, 0xfb, 0xef, 0xbf, 0xff, 0xfe, 0xfb, 0x3f});
+    v->IncomingFrameCan3(&f);
+}
+static void gps_placeholders(OvmsVehicleVWeGolf* v, bool second = false) {
+    gps_precision_placeholder(v);
+    auto f = second ? make_frame(0x485, {0x1e, 0x1e, 0xe0, 0xff, 0x00, 0x00, 0x00, 0x00})
+                    : make_frame(0x485, {0x1e, 0x1e, 0x00, 0x00, 0xfe, 0xff, 0xff, 0x0f});
+    v->IncomingFrameCan3(&f);
+    f = make_frame(0x486, {0xfe, 0xff, 0xff, 0xf7, 0xff, 0xff, 0xff, 0x3d});
+    v->IncomingFrameCan3(&f);
+}
+// One second later: the ticker publishes the last values.
+static void gps_tick(OvmsVehicleVWeGolf* v, int secs = 1) {
+    for (int i = 0; i < secs; i++) {
+        g_tick_count += 1000;
+        static_cast<OvmsVehicle*>(v)->Ticker1(1);
     }
-
-    // Sentinel frame (all 0xFF except d[7]): lat=134°, lon=268° — both out of range.
-    // Metrics must NOT be overwritten; gpslock must be cleared.
-    {
-        auto* v = make_vehicle();
-        // Pre-seed a known good position so we can verify it is NOT overwritten.
-        StandardMetrics.ms_v_pos_latitude->SetValue(60.0f);
-        StandardMetrics.ms_v_pos_longitude->SetValue(15.0f);
-        auto f = make_frame(0x486, {0xfe, 0xff, 0xff, 0xf7, 0xff, 0xff, 0xff, 0x3d});
-        v->IncomingFrameCan3(&f);
-        CHECK(!StandardMetrics.ms_v_pos_gpslock->AsBool(),
-              "gpslock false for sentinel frame");
-        CHECK(near(StandardMetrics.ms_v_pos_latitude->AsFloat(),  60.0f, 0.001f),
-              "Latitude not overwritten by sentinel");
-        CHECK(near(StandardMetrics.ms_v_pos_longitude->AsFloat(), 15.0f, 0.001f),
-              "Longitude not overwritten by sentinel");
-        delete v;
+}
+// One second in which the car sends the time, the position and publishes them.
+static void gps_second(OvmsVehicleVWeGolf* v, uint64_t utc, uint64_t fix = 3, uint64_t sats = 8) {
+    gps_time(v, utc);
+    gps_position(v, fix, sats);
+    gps_tick(v);
+}
+// The car repeats its last time.
+static void gps_repeat(OvmsVehicleVWeGolf* v, int secs) {
+    for (int i = 0; i < secs; i++) {
+        gps_position(v, 3, 8);
+        gps_tick(v);
     }
+}
+static bool gps_at(float lat, float lon) {
+    return near(StandardMetrics.ms_v_pos_latitude->AsFloat(), lat, 0.000001f) &&
+           near(StandardMetrics.ms_v_pos_longitude->AsFloat(), lon, 0.000001f);
+}
+static bool gps_lock() { return StandardMetrics.ms_v_pos_gpslock->AsBool(); }
+static int gps_quality() { return StandardMetrics.ms_v_pos_gpssq->AsInt(); }
+static bool gps_no_lock() { return !gps_lock() && gps_quality() == 0; }
 
-    // Southern hemisphere: same magnitude as N/E frame but d[6] bit7 set → lat negative.
-    {
-        auto* v = make_vehicle();
-        // d[6] = 0x07 | 0x80 = 0x87 sets the lat sign bit (Southern)
-        auto f = make_frame(0x486, {0x6d, 0xcc, 0x95, 0x33, 0xac, 0x3d, 0x87, 0xd0});
-        v->IncomingFrameCan3(&f);
-        CHECK(near(StandardMetrics.ms_v_pos_latitude->AsFloat(), -60.148845f, 0.000001f),
-              "Latitude -60.148845°S (sign bit d[6] MSB)");
-        CHECK(near(StandardMetrics.ms_v_pos_longitude->AsFloat(), 15.185286f, 0.000001f),
-              "Longitude unchanged (East) when only lat sign set");
-        CHECK(StandardMetrics.ms_v_pos_gpslock->AsBool(), "gpslock true for S hemisphere");
-        delete v;
-    }
+static const uint32_t GPS_UTC = 1750000000;
 
-    // Western hemisphere: same magnitude but d[7] bit0 set → lon negative.
-    {
-        auto* v = make_vehicle();
-        // d[7] = 0xd0 | 0x01 = 0xd1 sets the lon sign bit (Western)
-        auto f = make_frame(0x486, {0x6d, 0xcc, 0x95, 0x33, 0xac, 0x3d, 0x07, 0xd1});
-        v->IncomingFrameCan3(&f);
-        CHECK(near(StandardMetrics.ms_v_pos_latitude->AsFloat(),  60.148845f, 0.000001f),
-              "Latitude unchanged (North) when only lon sign set");
-        CHECK(near(StandardMetrics.ms_v_pos_longitude->AsFloat(), -15.185286f, 0.000001f),
-              "Longitude -15.185286°W (sign bit d[7] bit0)");
-        CHECK(StandardMetrics.ms_v_pos_gpslock->AsBool(), "gpslock true for W hemisphere");
-        delete v;
+// Car with a good fix: the time has advanced once, the last one is GPS_UTC.
+static OvmsVehicleVWeGolf* gps_make_fixed() {
+    auto* v = make_vehicle();
+    gps_precision_good(v);
+    gps_second(v, GPS_UTC - 1);
+    gps_second(v, GPS_UTC);
+    return v;
+}
+
+void test_gps_position() {
+    printf("\ntest_gps_position\n");
+    auto* v = make_vehicle();
+    StandardMetrics.ms_v_pos_speed->SetValue(50);
+    // Real frame, checked against a separate GPS receiver: 3D fix, 8 satellites.
+    auto f = make_frame(0x486, {0x6d, 0xcc, 0x95, 0x33, 0xac, 0x3d, 0x07, 0xd0});
+    gps_precision_good(v, 2705);
+    gps_time(v, GPS_UTC - 1);
+    v->IncomingFrameCan3(&f);
+    CHECK(g_metrics.write_count("ms_v_pos_latitude") == 0 && g_metrics.write_count("ms_v_pos_gpsmode") == 0,
+          "the CAN task publishes nothing itself");
+    gps_tick(v);
+    gps_time(v, GPS_UTC);
+    v->IncomingFrameCan3(&f);
+    gps_tick(v);
+    CHECK(gps_at(60.148845f, 15.185286f), "position");
+    CHECK(gps_lock(), "lock with a 3D fix");
+    CHECK(StandardMetrics.ms_v_pos_satcount->AsInt() == 8, "8 satellites");
+    CHECK(near(StandardMetrics.ms_v_pos_gpshdop->AsFloat(), 0.9f), "HDOP 0.9");
+    CHECK(gps_quality() == 77, "quality (8 - 1) / 0.9 * 10 = 77 %");
+    CHECK(near(StandardMetrics.ms_v_pos_altitude->AsFloat(), 34), "altitude 34 m");
+    CHECK(near(StandardMetrics.ms_v_pos_direction->AsFloat(), 270.5f), "heading 270.5 degrees");
+    CHECK(StandardMetrics.ms_v_pos_gpstime->AsValue() == GPS_UTC, "GPS time = UTC time of the car");
+    CHECK(StandardMetrics.ms_v_pos_gpsmode->AsString() == "CAR", "source label");
+    auto& o = g_metrics.order;
+    CHECK(o["ms_v_pos_latitude"] < o["ms_v_pos_gpstime"] && o["ms_v_pos_longitude"] < o["ms_v_pos_gpstime"] &&
+              o["ms_v_pos_gpstime"] < o["ms_v_pos_gpssq"] && o["ms_v_pos_gpssq"] < o["ms_v_pos_gpslock"],
+          "order: position, time, quality, lock");
+
+    gps_position(v, 3, 8, true, false);
+    gps_tick(v);
+    CHECK(gps_at(-60.148845f, 15.185286f), "south");
+    gps_position(v, 3, 8, false, true);
+    gps_tick(v);
+    CHECK(gps_at(60.148845f, -15.185286f), "west");
+
+    gps_time(v, GPS_UTC + 1, 300);
+    gps_position(v, 2, 3);
+    gps_tick(v);
+    CHECK(gps_lock(), "lock with a 2D fix");
+    CHECK(near(StandardMetrics.ms_v_pos_altitude->AsFloat(), 34), "no altitude from a 2D fix");
+
+    StandardMetrics.ms_v_pos_speed->SetValue(4);
+    gps_precision_good(v, 900);
+    gps_position(v, 3, 8);
+    gps_tick(v);
+    CHECK(near(StandardMetrics.ms_v_pos_direction->AsFloat(), 270.5f), "heading kept below 5 km/h");
+    delete v;
+}
+
+void test_gps_no_fix() {
+    printf("\ntest_gps_no_fix\n");
+    auto* v = make_vehicle();
+    StandardMetrics.ms_v_pos_latitude->SetValue(52);
+    StandardMetrics.ms_v_pos_longitude->SetValue(13);
+    auto kept = [] { return gps_at(52, 13) && g_metrics.write_count("ms_v_pos_gpstime") == 0; };
+    gps_placeholders(v);
+    gps_tick(v);
+    CHECK(gps_no_lock() && kept(), "first placeholders: no lock, position kept");
+    gps_placeholders(v, true);
+    gps_tick(v);
+    CHECK(gps_no_lock() && kept(), "second placeholders: no lock, position kept");
+    CHECK(StandardMetrics.ms_v_pos_satcount->AsInt() == 0, "placeholders: the 30 satellites are not real");
+    CHECK(g_metrics.write_count("ms_v_pos_gpshdop") == 0 && g_metrics.write_count("ms_v_pos_direction") == 0,
+          "placeholders: no HDOP, no heading");
+
+    // First real values after a wake: valid coordinates, but fix type 1 and no satellites.
+    auto f = make_frame(0x484, {0x9f, 0x7f, 0xfe, 0xf9, 0xe7, 0x9f, 0x03, 0x40});
+    v->IncomingFrameCan3(&f);
+    uint32_t utc = GPS_UTC;
+    auto second = [&](int fix, int sats) { gps_second(v, ++utc, fix, sats); };
+    second(1, 0);
+    second(1, 0);
+    CHECK(gps_no_lock() && kept(), "fix type 1 without satellites: no lock, position kept");
+    second(1, 5);
+    CHECK(gps_no_lock() && kept(), "fix type 1 with 5 satellites: no lock, position kept");
+    CHECK(StandardMetrics.ms_v_pos_satcount->AsInt() == 5, "satellites shown without a fix");
+    second(2, 0);
+    CHECK(gps_no_lock() && kept(), "fix type 2 without satellites: no lock, position kept");
+
+    gps_precision_good(v);
+    second(3, 8);
+    CHECK(gps_lock() && gps_quality() == 77, "fix: lock, quality good");
+    second(1, 2);
+    CHECK(gps_no_lock(), "fix lost: no lock, quality 0");
+    CHECK(gps_at(60.148845f, 15.185286f), "fix lost: last position kept");
+    delete v;
+}
+
+void test_gps_quality() {
+    printf("\ntest_gps_quality\n");
+    auto* v = gps_make_fixed();
+    CHECK(gps_quality() == 77, "HDOP 0.9 with 8 satellites: 77 %");
+    uint32_t utc = GPS_UTC;
+    auto quality = [&](uint64_t hdop, uint64_t vdop, uint64_t pdop) {
+        g_metrics.writes.clear();
+        gps_precision(v, hdop, vdop, pdop);
+        gps_second(v, ++utc);
+        return gps_quality();
+    };
+    CHECK(quality(36, 48, 64) == 77, "HDOP 0.9, VDOP 1.2, PDOP 1.6 (rounded to 0.1): 77 %");
+    CHECK(quality(80, 120, 144) == 35, "HDOP 2.0, VDOP 3.0, PDOP 3.6: 35 %");
+    // In the frame: HDOP 1.0 (from 26.6), VDOP 14.3 (39.9), PDOP 22.35 (47.95).
+    CHECK(quality(1064, 1596, 1918) == 0 && gps_lock(), "HDOP 26.6 wrapped to 1.0: quality 0");
+    CHECK(g_metrics.write_count("ms_v_pos_gpshdop") == 0, "wrapped HDOP not published");
+    CHECK(quality(3999, 3999, 3999) == 0, "99.99 of a receiver without a solution: quality 0");
+    CHECK(quality(0, 0, 0) == 0, "all DOP values 0: quality 0");
+    CHECK(quality(36, 48, 60) == 77, "good values again: 77 %");
+    gps_precision_placeholder(v);
+    gps_tick(v);
+    CHECK(gps_lock() && gps_quality() == 0, "0x484 with placeholders: lock, quality 0");
+
+    // ovms_location checks the position when the time is written: the quality must fit at that moment.
+    auto& o = g_metrics.order;
+    quality(80, 120, 144);
+    CHECK(gps_quality() == 35 && o["ms_v_pos_gpstime"] < o["ms_v_pos_gpssq"], "quality rises: time first");
+    quality(36, 48, 60);
+    CHECK(gps_quality() == 77 && o["ms_v_pos_gpstime"] < o["ms_v_pos_gpssq"], "quality rises to good: time first");
+    quality(1064, 1596, 1918);
+    CHECK(gps_quality() == 0 && o["ms_v_pos_gpssq"] < o["ms_v_pos_gpstime"], "quality falls: quality first");
+    // The modem GPS has stopped sending with a good quality, the car takes over with a poor one.
+    StandardMetrics.ms_v_pos_gpssq->SetValue(80);
+    StandardMetrics.ms_v_pos_gpsmode->SetValue("AA");
+    g_tick_count += VWEGOLF_GPS_MODEM_SECS * 1000;
+    quality(80, 120, 144);
+    CHECK(gps_quality() == 35 && o["ms_v_pos_gpssq"] < o["ms_v_pos_gpstime"],
+          "car takes over with a lower quality: quality first");
+    delete v;
+}
+
+void test_gps_time() {
+    printf("\ntest_gps_time\n");
+    auto* v = make_vehicle();
+    gps_precision_good(v);
+    // Repeated old frames after a module start: the time never advances.
+    for (int i = 0; i < 8; i++) gps_second(v, GPS_UTC);
+    CHECK(g_metrics.write_count("ms_v_pos_gpstime") == 0 && gps_no_lock(),
+          "repeated frames after a start: never a lock");
+    CHECK(g_metrics.write_count("ms_v_pos_latitude") == 0, "repeated frames after a start: no position");
+    gps_second(v, GPS_UTC + 1);
+    CHECK(gps_lock(), "time advances: lock");
+    gps_repeat(v, 5);
+    CHECK(gps_lock(), "same time for 5 s: still a lock");
+    gps_repeat(v, 1);
+    CHECK(gps_no_lock(), "same time for more than 5 s: no lock");
+    // A newer position from the modem GPS, which then stops.
+    StandardMetrics.ms_v_pos_latitude->SetValue(52);
+    StandardMetrics.ms_v_pos_longitude->SetValue(13);
+    StandardMetrics.ms_v_pos_gpsmode->SetValue("");
+    gps_repeat(v, 5);
+    CHECK(gps_at(52, 13), "repeated frames do not overwrite a newer position");
+    gps_second(v, GPS_UTC + 8);
+    CHECK(gps_lock() && gps_at(60.148845f, 15.185286f), "time advances again: lock and position");
+    delete v;
+
+    // A car without 0x485, or with the time always 0: position without a lock.
+    v = make_vehicle();
+    gps_repeat(v, 3);
+    CHECK(gps_at(60.148845f, 15.185286f) && gps_no_lock(), "no GPS time from the car: position, no lock");
+    delete v;
+}
+
+void test_gps_frames_stop() {
+    printf("\ntest_gps_frames_stop\n");
+    auto* v = gps_make_fixed();
+    auto other = make_frame(0x3C0, {0, 0, 0, 0});  // the rest of KCAN keeps running
+    for (int i = 0; i < 4; i++) {
+        v->IncomingFrameCan3(&other);
+        gps_tick(v);
     }
+    CHECK(gps_lock(), "no GPS frames for 5 s: still a lock");
+    v->IncomingFrameCan3(&other);
+    gps_tick(v);
+    CHECK(gps_no_lock(), "GPS frames stop while KCAN is awake: no lock, quality 0");
+    CHECK(gps_at(60.148845f, 15.185286f), "position kept");
+    g_metrics.writes.clear();
+    gps_tick(v, 20);
+    CHECK(g_metrics.write_count("ms_v_pos_gpslock") == 0, "car asleep: written only once, so it can go stale");
+
+    // Modem GPS while the car sleeps, then the vehicle module is stopped: its values are left alone.
+    StandardMetrics.ms_v_pos_gpsmode->SetValue("AA");
+    StandardMetrics.ms_v_pos_gpssq->SetValue(80);
+    StandardMetrics.ms_v_pos_gpslock->SetValue(true);
+    gps_tick(v, 20);
+    CHECK(gps_lock() && gps_quality() == 80, "car asleep: modem values kept");
+    delete v;
+    CHECK(gps_lock() && gps_quality() == 80, "module stopped: modem values kept");
+
+    v = gps_make_fixed();
+    CHECK(gps_lock(), "lock before the module is stopped");
+    delete v;
+    CHECK(gps_no_lock(), "module stopped with the car's GPS: no lock");
+}
+
+void test_gps_modem() {
+    printf("\ntest_gps_modem\n");
+    auto* v = gps_make_fixed();
+    uint32_t utc = GPS_UTC;
+    // The modem writes its values with this mode, then the car sends a good fix.
+    auto second = [&](const char* mode, bool lock) {
+        StandardMetrics.ms_v_pos_gpssq->SetValue(lock ? 80 : 0);
+        StandardMetrics.ms_v_pos_gpslock->SetValue(lock);
+        StandardMetrics.ms_v_pos_gpsmode->SetValue(mode);
+        g_metrics.writes.clear();
+        gps_second(v, ++utc);
+    };
+    auto written = [](const char* name) { return g_metrics.write_count(std::string("ms_v_pos_") + name) != 0; };
+    second("AA", true);
+    CHECK(!written("latitude") && !written("gpslock") && !written("gpsmode") && gps_quality() == 80,
+          "modem has a fix: the car writes nothing");
+    for (int i = 1; i < VWEGOLF_GPS_MODEM_SECS; i++) gps_second(v, ++utc);
+    CHECK(!written("latitude"), "modem fix 20 s old: still the modem");
+    gps_second(v, ++utc);
+    CHECK(written("latitude") && gps_quality() == 77 && StandardMetrics.ms_v_pos_gpsmode->AsString() == "CAR",
+          "modem fix older than 20 s: the car takes over");
+    second("AN", true);
+    CHECK(!written("latitude"), "modem has a fix again: the modem wins");
+
+    // The modem had its last fix one second ago, then reports "no fix" all the time.
+    bool quiet = true;
+    for (int i = 1; i < VWEGOLF_GPS_MODEM_SECS; i++) {
+        second("NN", false);
+        quiet = quiet && !written("latitude") && !written("gpslock") && !written("gpsmode") && !written("gpstime");
+    }
+    CHECK(quiet && gps_no_lock(), "modem without a fix for up to 20 s: the car writes nothing");
+    bool car = true;
+    for (int i = 0; i < 30; i++) {
+        second("NN", false);
+        car = car && written("latitude") && written("gpstime") && gps_lock() && gps_quality() == 77;
+    }
+    CHECK(car, "modem keeps reporting no fix: the car takes over after 20 s and stays the source");
+    gps_second(v, ++utc);
+    second("NN", false);
+    CHECK(gps_lock() && gps_quality() == 77 && StandardMetrics.ms_v_pos_gpsmode->AsString() == "CAR",
+          "a single no fix report while the car is the source: lock back in the same second");
+    second("AA", true);
+    CHECK(!written("latitude") && gps_quality() == 80, "modem has a fix again after no fix: the modem wins");
+    second("", false);
+    CHECK(gps_lock() && gps_quality() == 77, "modem GPS stopped: the car takes over");
+    gps_placeholders(v);
+    StandardMetrics.ms_v_pos_gpsmode->SetValue("AA");
+    StandardMetrics.ms_v_pos_gpslock->SetValue(true);
+    gps_tick(v);
+    CHECK(gps_lock(), "placeholders from the car do not clear the lock of the modem");
+    delete v;
 }
 
 // ---------------------------------------------------------------------------
@@ -563,7 +816,7 @@ void test_sentinel_filters() {
         StandardMetrics.ms_v_bat_current->SetValue(10.0f);
         StandardMetrics.ms_v_bat_voltage->SetValue(350.0f);
         auto f = make_frame(0x191, {0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00});
-        v->IncomingFrameCan3(&f);
+        v->IncomingFrameCan2(&f);
         CHECK(near(StandardMetrics.ms_v_bat_current->AsFloat(), 10.0f),
               "0x191 bat_current not overwritten by 0xFF sentinel");
         CHECK(near(StandardMetrics.ms_v_bat_voltage->AsFloat(), 350.0f),
@@ -607,7 +860,7 @@ void test_sentinel_filters() {
 }
 
 // ---------------------------------------------------------------------------
-// Charge current / power mirroring (0x191 while charging, gated by 0x594)
+// Charge current / power mirroring (0x191 from FCAN while charging, gated by 0x594)
 // ---------------------------------------------------------------------------
 void test_charge_current_0x191() {
     printf("\ntest_charge_current_0x191\n");
@@ -621,7 +874,7 @@ void test_charge_current_0x191() {
     // Not charging yet: 0x191 must NOT touch the charge metrics.
     {
         auto* v = make_vehicle();
-        v->IncomingFrameCan3(&charge_frame);
+        v->IncomingFrameCan2(&charge_frame);
         CHECK(near(StandardMetrics.ms_v_bat_current->AsFloat(), -20.0f), "0x191 bat_current -20 A");
         CHECK(near(StandardMetrics.ms_v_charge_current->AsFloat(), 0.0f),
               "charge_current stays 0 A when not charging");
@@ -637,7 +890,7 @@ void test_charge_current_0x191() {
         auto on = make_frame(0x594, {0x00, 0xF0, 0x21, 0xA3, 0x06, 0x34, 0x30, 0x0D});
         v->IncomingFrameCan3(&on);
         CHECK(StandardMetrics.ms_v_charge_inprogress->AsBool(), "0x594 sets charge in progress");
-        v->IncomingFrameCan3(&charge_frame);
+        v->IncomingFrameCan2(&charge_frame);
         CHECK(near(StandardMetrics.ms_v_charge_current->AsFloat(), 20.0f),
               "charge_current +20 A while charging");
         CHECK(near(StandardMetrics.ms_v_charge_power->AsFloat(), 6.4f),
@@ -651,6 +904,95 @@ void test_charge_current_0x191() {
               "charge_current zeroed on charge stop");
         CHECK(near(StandardMetrics.ms_v_charge_power->AsFloat(), 0.0f),
               "charge_power zeroed on charge stop");
+        delete v;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 0x191 always comes from FCAN (can2), also while KCAN (can3) is awake: some e-Golfs send it only
+// there. A 0x191 on KCAN is ignored. Every other FCAN frame stays ignored while KCAN is awake.
+// ---------------------------------------------------------------------------
+void test_fcan_191_kcan_awake() {
+    printf("\ntest_fcan_191_kcan_awake\n");
+
+    // Real on-car capture bytes (mid-charge), as in test_charge_current_0x191:
+    // 0x191 d1=0x30 d2=0x81 d3=0x00 d4=0x05 -> I = 2047-2067 = -20 A, V = 1280*0.25 = 320.0 V,
+    // P = -6.4 kW; charge side (sign flipped): +20 A / +6.4 kW.
+    const CAN_frame_t f191 = make_frame(0x191, {0x00, 0x30, 0x81, 0x00, 0x05, 0x00, 0x00, 0x00});
+    // Real steady-charge 0x594 capture: d[3]=0xA3, bit5 set = charging.
+    const CAN_frame_t chg_on = make_frame(0x594, {0x00, 0xF0, 0x21, 0xA3, 0x06, 0x34, 0x30, 0x0D});
+    // Any other KCAN frame keeps KCAN awake (0x3C0, terminal 15 off, as in test_car_state).
+    const CAN_frame_t kcan_other = make_frame(0x3C0, {0x00, 0x00, 0x00, 0x00});
+    auto kcan = [](OvmsVehicleVWeGolf* v, const CAN_frame_t& f) {
+        CAN_frame_t x = f; v->IncomingFrameCan3(&x);
+    };
+    auto fcan = [](OvmsVehicleVWeGolf* v, const CAN_frame_t& f) {
+        CAN_frame_t x = f; v->IncomingFrameCan2(&x);
+    };
+
+    // KCAN awake (other frames arriving): an FCAN 0x191 updates the battery metrics.
+    {
+        auto* v = make_vehicle();
+        kcan(v, kcan_other);  // KCAN awake
+        fcan(v, f191);
+        CHECK(near(StandardMetrics.ms_v_bat_current->AsFloat(), -20.0f),
+              "KCAN awake: FCAN 0x191 -> bat_current -20 A");
+        CHECK(near(StandardMetrics.ms_v_bat_voltage->AsFloat(), 320.0f),
+              "FCAN 0x191 -> bat_voltage 320 V");
+        CHECK(near(StandardMetrics.ms_v_bat_power->AsFloat(), -6.4f),
+              "FCAN 0x191 -> bat_power -6.4 kW");
+        // Every other FCAN frame is still ignored while KCAN is awake.
+        fcan(v, chg_on);
+        CHECK(!StandardMetrics.ms_v_charge_inprogress->AsBool(),
+              "KCAN awake: FCAN 0x594 ignored");
+        delete v;
+    }
+
+    // Same as above, and 0x594 on KCAN says charging — the FCAN 0x191 also updates the charge
+    // metrics (values and signs as in test_charge_current_0x191: +20 A / +6.4 kW).
+    {
+        auto* v = make_vehicle();
+        kcan(v, chg_on);  // charging flag from KCAN, KCAN awake
+        CHECK(StandardMetrics.ms_v_charge_inprogress->AsBool(), "KCAN 0x594 -> charging");
+        fcan(v, f191);
+        CHECK(near(StandardMetrics.ms_v_charge_current->AsFloat(), 20.0f),
+              "FCAN 0x191 while charging -> charge_current +20 A");
+        CHECK(near(StandardMetrics.ms_v_charge_power->AsFloat(), 6.4f),
+              "FCAN 0x191 while charging -> charge_power +6.4 kW");
+        delete v;
+    }
+
+    // On a car that has 0x191 on both buses, only the FCAN one counts: a KCAN 0x191 writes nothing,
+    // before or after an FCAN one, and does not hold the FCAN one back.
+    {
+        auto* v = make_vehicle();
+        auto writes = [] { return g_metrics.write_count("ms_v_bat_current"); };
+        int w = writes();
+        kcan(v, f191);
+        CHECK(writes() == w, "KCAN 0x191 changes no metric");
+        fcan(v, f191);
+        CHECK(writes() == w + 1, "FCAN 0x191 right after a KCAN one is used");
+        kcan(v, f191);
+        CHECK(writes() == w + 1, "KCAN 0x191 after an FCAN one changes no metric");
+        delete v;
+    }
+
+    // An ignored KCAN 0x191 is still KCAN activity: it ends the FCAN fallback for the other frames.
+    {
+        auto* v = make_vehicle();  // KCAN silent since boot
+        kcan(v, f191);
+        fcan(v, chg_on);
+        CHECK(!StandardMetrics.ms_v_charge_inprogress->AsBool(),
+              "KCAN 0x191 counts as KCAN awake: FCAN 0x594 ignored");
+        delete v;
+    }
+
+    // KCAN silent: FCAN 0x191 is used too.
+    {
+        auto* v = make_vehicle();
+        fcan(v, f191);
+        CHECK(near(StandardMetrics.ms_v_bat_current->AsFloat(), -20.0f),
+              "KCAN silent: FCAN 0x191 -> bat_current -20 A");
         delete v;
     }
 }
@@ -873,9 +1215,15 @@ int main() {
     test_car_state();
     test_outside_temperature();
     test_vin_0x6B4();
-    test_gps_0x486();
+    test_gps_position();
+    test_gps_no_fix();
+    test_gps_quality();
+    test_gps_time();
+    test_gps_frames_stop();
+    test_gps_modem();
     test_sentinel_filters();
     test_charge_current_0x191();
+    test_fcan_191_kcan_awake();
     test_charge_state_no_spurious_stop();
     test_window_heat_0x594();
     test_charge_port_0x594();

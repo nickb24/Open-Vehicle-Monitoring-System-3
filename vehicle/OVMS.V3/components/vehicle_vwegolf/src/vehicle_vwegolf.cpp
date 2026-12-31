@@ -74,16 +74,18 @@ OvmsVehicleVWeGolf::OvmsVehicleVWeGolf() {
     VariantUpdate();
 
     // The J533 gateway rebroadcasts the powertrain/HV frames the module reads — gear (0x187),
-    // VIN (0x6B4), SoC, pack current/voltage, speed — onto KCAN (CAN3) with the comfort/clima traffic,
-    // so a single KCAN tap sees everything while KCAN is awake (confirmed in drive captures: gear and
-    // VIN both appear on KCAN). CAN1 (OBD) is diagnostic-only and inaccessible while asleep.
-    RegisterCanBus(3, CAN_MODE_ACTIVE, CAN_SPEED_500KBPS);  // KCAN — comfort / clima (everything we read)
+    // VIN (0x6B4), SoC, speed — onto KCAN (CAN3) with the comfort/clima traffic, so KCAN has
+    // everything while it is awake, except pack current/voltage (0x191): some cars send that only on
+    // FCAN. Confirmed in drive captures: gear and VIN both appear on KCAN. CAN1 (OBD) is
+    // diagnostic-only, inaccessible while asleep.
+    RegisterCanBus(3, CAN_MODE_ACTIVE, CAN_SPEED_500KBPS);  // KCAN — comfort / clima
 
-    // FCAN (CAN2), listen-only, as a fallback for charging: the car keeps AC charging with KCAN asleep,
-    // and FCAN then still carries the BCU status (0x17332510) and the charge / battery frames, with the
-    // same payloads as on KCAN (seen on the car). Listen mode never transmits, so it can't wake
-    // or disturb the bus. FCAN runs ~900 frames/s; the MCP2515 hardware filter passes only that set
-    // (~70/s), see SetFcanFilter(). Frames are used only while KCAN is idle (IncomingFrameCan2).
+    // FCAN (CAN2), listen-only, for 0x191 and as a fallback for charging: the car keeps AC charging
+    // with KCAN asleep, and FCAN then still carries the BCU status (0x17332510) and the charge /
+    // battery frames, with the same payloads as on KCAN (seen on the car). Listen mode never
+    // transmits, so it can't wake or disturb the bus. FCAN runs ~900 frames/s; the MCP2515 hardware
+    // filter passes only that set (~70/s), see SetFcanFilter(). 0x191 is always taken from here,
+    // the other frames only while KCAN is idle (IncomingFrameCan2).
     RegisterCanBus(2, CAN_MODE_LISTEN, CAN_SPEED_500KBPS);
     SetFcanFilter();
     // A can2 restart resets the MCP2515 and turns its filter off (mcp2515::Start()): a shell
@@ -105,8 +107,6 @@ OvmsVehicleVWeGolf::OvmsVehicleVWeGolf() {
         m_batctrl.Abort();  // also release any in-flight climate NM-wake bridge
         ESP_LOGI(TAG, "OCU keepalive stopped");
     });
-    cmd_vweg->RegisterCommand("fold_mirrors", "Fold mirrors in",
-                              [this](...) { CommandMirrorFoldIn(); });
 
     // Remote window heating, separate from cabin climate (`climatecontrol on|off`), the way the OCU
     // runs it: it arms profile 0 for the window heaters and fires the same immediate trigger.
@@ -124,7 +124,7 @@ OvmsVehicleVWeGolf::OvmsVehicleVWeGolf() {
                             "[both|front|rear]", 0, 1);
 
     // Charge-profile / departure-timer management. `xvg charge profile list` dumps the car's charge
-    // profiles ("charge locations"); `xvg charge timer ...` lists and sets the 4 departure timers.
+    // profiles ("charge locations"); `xvg charge timer ...` lists and sets the 3 departure timers.
     OvmsCommand* cmd_charge  = cmd_vweg->RegisterCommand("charge", "Charge profile / timer management");
     OvmsCommand* cmd_profile = cmd_charge->RegisterCommand("profile", "Charge profiles (charge locations)");
     cmd_profile->RegisterCommand(
@@ -179,6 +179,7 @@ OvmsVehicleVWeGolf::~OvmsVehicleVWeGolf() {
     MyWebServer.DeregisterPage("/xvg/battmon");
 #endif
     ObdShutdown();
+    GpsLost();
     MyEvents.DeregisterEvent(TAG);
     MyCommandApp.UnregisterCommand("xvg");
     ESP_LOGI(TAG, "Stop vehicle module: VW e-Golf");
@@ -232,9 +233,10 @@ void OvmsVehicleVWeGolf::IncomingFrameCan2(CAN_frame_t* p_frame) {
     m_fcan_idle_ticks = 0;  // FCAN activity counts for the car state even while KCAN is awake
     m_obd_fcan_ms = VWeGolfNowMs();  // OBD send gate
 
-    // FCAN charging fallback. While KCAN is awake it carries all of these frames itself, so FCAN is
-    // ignored then: nothing is decoded twice, and KCAN alone drives the BCU commands.
-    if (m_bus_idle_ticks < VWEGOLF_BUS_TIMEOUT_SECS) return;
+    // 0x191 is always taken from FCAN: not every car has it on KCAN. The rest is the charging
+    // fallback. While KCAN is awake it carries those frames itself, so they are ignored here then:
+    // nothing is decoded twice, and KCAN alone drives the BCU commands.
+    if (p_frame->MsgID != 0x191 && m_bus_idle_ticks < VWEGOLF_BUS_TIMEOUT_SECS) return;
     switch (p_frame->MsgID) {
         case 0x131:  // SOC
         case 0x191:  // BMS current / voltage / power (and charge current / power while charging)
@@ -256,6 +258,7 @@ void OvmsVehicleVWeGolf::IncomingFrameCan3(CAN_frame_t* p_frame) {
     m_obd_kcan_ms = VWeGolfNowMs();  // OBD send gate
     if (p_frame->MsgID == bap::egolf::kCanIdStatus) m_kcan_bcu_rx++;  // `wakeup` waits for the BCU
 
+    if (p_frame->MsgID == 0x191) return;  // taken from FCAN (IncomingFrameCan2)
     DecodeFrame(p_frame);
 }
 
@@ -383,20 +386,6 @@ void OvmsVehicleVWeGolf::DecodeFrame(CAN_frame_t* p_frame) {
                      // StandardMetrics.ms_v_bat_voltage->AsFloat());
             break;
         }
-        case 0x2AF:  // Trip energy counters. 15-bit, factor 10 Ws → kWh.
-        {
-            // Regen energy: d[4] + d[5] bits [6:0]. Max raw 32767 * 10 = 327670 Ws.
-            tmp_f32 = (float)(d[4] | ((uint16_t)(d[5] & 0x7f) << 8)) * 10.0F / 3600000.0F;
-            StandardMetrics.ms_v_bat_energy_recd->SetValue(tmp_f32);
-
-            // Consumed energy: d[6] + d[7] bits [6:0].
-            tmp_f32 = (float)(d[6] | ((uint16_t)(d[7] & 0x7f) << 8)) * 10.0F / 3600000.0F;
-            StandardMetrics.ms_v_bat_energy_used->SetValue(tmp_f32);
-            // ESP_LOGV(TAG, "0x02AF recd=%.4f used=%.4f kWh",
-                     // StandardMetrics.ms_v_bat_energy_recd->AsFloat(),
-                     // StandardMetrics.ms_v_bat_energy_used->AsFloat());
-            break;
-        }
         // case 0x3D6: //Ladezustand
         //   {
         //     ESP_LOGD(TAG, "chargeState: %x", ((d[6] & 0x30)>>4));
@@ -423,29 +412,26 @@ void OvmsVehicleVWeGolf::DecodeFrame(CAN_frame_t* p_frame) {
 
         //   break;
         //   }
-        // Working, but sign bit missing
-        case 0x486:  // GPS position. Lat: bits 0-26 (factor 1e-6°), Lon: bits 27-54.
+        // GPS (egolf/gps.h): stored here, published by GpsTicker.
+        case 0x484:  // precision and heading
         {
-            // Sign bits: bit 55 (d[6] MSB) = Southern hemisphere, bit 56 (d[7] bit 0) = Western.
-            // Confirmed consistent with known N/E location. S/W hemisphere still needs a capture.
-            // Sentinel frames (all 0xFF) decode to lat=134°/lon=268° — filter by range.
-            tmp_u32 = ((uint32_t)(d[0])) | ((uint32_t)(d[1]) << 8) | ((uint32_t)(d[2]) << 16) |
-                      ((uint32_t)(d[3] & 0x7) << 24);
-            float lat = ((float)tmp_u32) * 0.000001F;
-            if ((d[6] >> 7) & 1) lat = -lat;  // Southern hemisphere
-
-            tmp_u32 = ((uint32_t)(d[3] & 0xf8) >> 3) | ((uint32_t)(d[4]) << 5) |
-                      ((uint32_t)(d[5]) << 13) | ((uint32_t)(d[6] & 0x7f) << 21);
-            float lon = ((float)tmp_u32) * 0.000001F;
-            if ((d[7] >> 0) & 1) lon = -lon;  // Western hemisphere
-
-            bool valid = (lat > -91.0F && lat < 91.0F && lon > -181.0F && lon < 181.0F);
-            StandardMetrics.ms_v_pos_gpslock->SetValue(valid);
-            if (valid) {
-                StandardMetrics.ms_v_pos_latitude->SetValue(lat);
-                StandardMetrics.ms_v_pos_longitude->SetValue(lon);
-            }
-            // ESP_LOGV(TAG, "0x0486 lat=%.6f lon=%.6f valid=%d", lat, lon, valid);
+            OvmsMutexLock lock(&m_gps_mutex);
+            m_gps_rx.precision = VWeGolfGpsDecodePrecision(p_frame->data.u64);
+            break;
+        }
+        case 0x485:  // altitude and UTC time
+        {
+            OvmsMutexLock lock(&m_gps_mutex);
+            m_gps_rx.altitude = VWeGolfGpsDecodeAltitude(p_frame->data.u64);
+            m_gps_rx.utc = VWeGolfGpsDecodeUtc(p_frame->data.u64);
+            break;
+        }
+        case 0x486:  // position, satellites and fix type
+        {
+            OvmsMutexLock lock(&m_gps_mutex);
+            m_gps_rx.position = VWeGolfGpsDecodePosition(p_frame->data.u64);
+            m_gps_rx.received = true;
+            m_gps_rx.received_ms = VWeGolfNowMs();
             break;
         }
         case 0x386:  // Drive mode (Charisma / Fahrprofilauswahl active profile).
@@ -1103,6 +1089,80 @@ void OvmsVehicleVWeGolf::VariantCapacityEvidence(float capacity_ah) {
     VariantUpdate();
 }
 
+// The modem GPS (`modem enable.gps`) writes the same metrics without looking at other sources; v.p.gpsmode tells who
+// wrote last: "" = the modem GPS has been stopped, "NN" = it has no fix (most of the time it writes nothing then).
+// True until the last fix of the modem is too old, also if it reports "no fix" since.
+bool OvmsVehicleVWeGolf::GpsModemTicker() {
+    const std::string mode = StandardMetrics.ms_v_pos_gpsmode->AsString();
+    if (mode.empty())
+        m_gps_modem_secs = VWEGOLF_GPS_MODEM_SECS + 1;
+    else if (mode != VWEGOLF_GPS_MODE && mode != "NN")
+        m_gps_modem_secs = StandardMetrics.ms_v_pos_gpsmode->Age();
+    else if (m_gps_modem_secs <= VWEGOLF_GPS_MODEM_SECS)
+        m_gps_modem_secs++;
+    return m_gps_modem_secs <= VWEGOLF_GPS_MODEM_SECS;
+}
+
+void OvmsVehicleVWeGolf::GpsLost(int satellites) {
+    if (StandardMetrics.ms_v_pos_gpsmode->AsString() != VWEGOLF_GPS_MODE) return;
+    StandardMetrics.ms_v_pos_satcount->SetValue(satellites);
+    StandardMetrics.ms_v_pos_gpssq->SetValue(0);
+    StandardMetrics.ms_v_pos_gpslock->SetValue(false);
+}
+
+void OvmsVehicleVWeGolf::GpsTicker() {
+    const bool modem_has_fix = GpsModemTicker();
+    VWeGolfGpsData gps;
+    uint32_t now;
+    bool stopped;
+    {
+        OvmsMutexLock lock(&m_gps_mutex);
+        now = VWeGolfNowMs();
+        gps = m_gps_rx;
+        stopped = now - gps.received_ms > VWEGOLF_GPS_MAX_AGE_MS;
+        if (stopped) m_gps_rx.received = false;
+    }
+    if (!gps.received) return;
+    // Frames stopped (the infotainment is off or the car is asleep): once, so that the metrics can go stale.
+    if (stopped) {
+        GpsLost();
+        m_gps_clock.Reset();
+        return;
+    }
+    const VWeGolfGpsClock::State clock = m_gps_clock.Update(gps.utc, now);
+
+    if (modem_has_fix) return;
+
+    // Repeats of an old position must not replace a newer one. If a car sends no valid time at all, the position is
+    // still published, but without a lock.
+    const VWeGolfGpsPosition& pos = gps.position;
+    if (pos.HasFix() && clock != VWeGolfGpsClock::State::Stalled) {
+        StandardMetrics.ms_v_pos_latitude->SetValue(pos.latitude);
+        StandardMetrics.ms_v_pos_longitude->SetValue(pos.longitude);
+    }
+    StandardMetrics.ms_v_pos_gpsmode->SetValue(VWEGOLF_GPS_MODE);
+    if (!pos.HasFix() || clock != VWeGolfGpsClock::State::Running) {
+        GpsLost(pos.satellites);
+        return;
+    }
+
+    // Order: ovms_location takes over the position when v.p.gpstime changes, and trusts it while v.p.gpssq is good. So
+    // the position (above) comes first, then the time, the quality and the lock. A falling quality comes before the
+    // time, otherwise the first bad position would still be trusted.
+    const VWeGolfGpsPrecision& prec = gps.precision;
+    StandardMetrics.ms_v_pos_satcount->SetValue(pos.satellites);
+    if (pos.fix == VWEGOLF_GPS_FIX_3D) StandardMetrics.ms_v_pos_altitude->SetValue(gps.altitude);
+    if (prec.valid && StandardMetrics.ms_v_pos_speed->AsFloat() >= VWEGOLF_GPS_HEADING_MIN_KPH)
+        StandardMetrics.ms_v_pos_direction->SetValue(prec.heading);
+    if (prec.hdop > 0) StandardMetrics.ms_v_pos_gpshdop->SetValue(prec.hdop);
+    const int quality = VWeGolfGpsQuality(pos.satellites, prec.hdop);
+    const bool falling = quality < StandardMetrics.ms_v_pos_gpssq->AsInt();
+    if (falling) StandardMetrics.ms_v_pos_gpssq->SetValue(quality);
+    StandardMetrics.ms_v_pos_gpstime->SetValue(gps.utc);
+    if (!falling) StandardMetrics.ms_v_pos_gpssq->SetValue(quality);
+    StandardMetrics.ms_v_pos_gpslock->SetValue(true);
+}
+
 void OvmsVehicleVWeGolf::Ticker1(uint32_t ticker) {
     OvmsVehicle::Ticker1(ticker);
 
@@ -1148,6 +1208,7 @@ void OvmsVehicleVWeGolf::Ticker1(uint32_t ticker) {
         m_hv_active || StandardMetrics.ms_v_charge_inprogress->AsBool() ||
         StandardMetrics.ms_v_env_hvac->AsBool());
 
+    GpsTicker();
     UpdateCarState();
     ObdTicker1();  // can1 on / off for the OBD diagnostics, from the new car state
 
@@ -1261,29 +1322,6 @@ void OvmsVehicleVWeGolf::UpdateCarState() {
 // Vehicle commands
 // ---------------------------------------------------------------------------
 
-OvmsVehicle::vehicle_command_t OvmsVehicleVWeGolf::CommandLock(const char* pin) {
-    if (!PinCheck(pin)) {
-        ESP_LOGW(TAG, "CommandLock: PIN check failed");
-        return Fail;
-    }
-    m_lock_requested = true;
-    return Success;
-}
-
-OvmsVehicle::vehicle_command_t OvmsVehicleVWeGolf::CommandUnlock(const char* pin) {
-    if (!PinCheck(pin)) {
-        ESP_LOGW(TAG, "CommandUnlock: PIN check failed");
-        return Fail;
-    }
-    m_unlock_requested = true;
-    return Success;
-}
-
-OvmsVehicle::vehicle_command_t OvmsVehicleVWeGolf::CommandMirrorFoldIn() {
-    m_mirror_fold_in_requested = true;
-    return Success;
-}
-
 OvmsVehicle::vehicle_command_t OvmsVehicleVWeGolf::CommandHorn() {
     m_horn_requested = true;
     return Success;
@@ -1390,7 +1428,7 @@ OvmsVehicle::vehicle_command_t OvmsVehicleVWeGolf::CommandWakeup() {
 
 void OvmsVehicleVWeGolf::SendOcuHeartbeat() {
     // The OCU's 0x5A7 (Licht_Anf_01), sent once a second from Ticker1 during a `wakeup` session, like
-    // the OCU's own 1 s cycle. All zero unless a mirror / lock / horn request is pending.
+    // the OCU's own 1 s cycle. All zero unless a horn / hazard lights / panic request is pending.
     // Hard gate: the car's OCU sends 0x5A7 too. Two senders with different data on one id cause bus
     // errors, so stand down until the OEM OCU has been silent for >= VWEGOLF_BUS_TIMEOUT_SECS.
     if (m_oem_ocu_idle_ticks < VWEGOLF_BUS_TIMEOUT_SECS) {
@@ -1401,38 +1439,12 @@ void OvmsVehicleVWeGolf::SendOcuHeartbeat() {
 
     uint8_t data[8] = {0};
 
-    // Mirror fold
-    if (m_mirror_fold_in_requested) {
-        tmp_u8 = 1;
-        data[5] = (((uint8_t)tmp_u8) << 7) & 0x80;
-        m_mirror_fold_in_requested = false;
-        ESP_LOGI(TAG, "Mirror fold in");
-    }
-
     // Horn
     if (m_horn_requested) {
         tmp_u8 = 1;
         data[6] = (((uint8_t)tmp_u8) >> 0) & 0x1;
         m_horn_requested = false;
         ESP_LOGI(TAG, "Horn");
-    }
-
-    // Door Lock //TODO there must be some vehicle specific identification send together with this
-    // signal so not working OOB
-    if (m_lock_requested >= 1) {
-        tmp_u8 = 1;
-        data[6] = (((uint8_t)tmp_u8) << 1) & 0x2;
-        m_lock_requested = false;
-        ESP_LOGI(TAG, "DoorLock");
-    }
-
-    // Door Unlock //TODO there must be some vehicle specific identification send together with this
-    // signal so not working OOB
-    if (m_unlock_requested) {
-        tmp_u8 = 1;
-        data[6] = (((uint8_t)tmp_u8) << 2) & 0x4;
-        m_unlock_requested = false;
-        ESP_LOGI(TAG, "DoorUnlock");
     }
 
     // Hazard lights
@@ -1465,6 +1477,15 @@ OvmsVehicle::vehicle_command_t OvmsVehicleVWeGolf::CommandClimateControl(bool en
         // itself is refused as busy, so the restart doesn't keep switching it on.
         m_climate_restart = false;
         m_climate_restart_ticker = 0;
+    } else if (VWeGolfBatteryControl::IgnitionOn()) {
+        // Refused, but only until the ignition is off: the schedule keeps trying, every 10 s. Its repeats
+        // (from the events task, unlike a user's command) don't alert again. Not in READY: the framework
+        // cancels the schedule then.
+        m_climate_retry = !StandardMetrics.ms_v_env_on->AsBool();
+        if (m_climate_restart && MyEvents.IsEventsTask()) {
+            ESP_LOGI(TAG, "Climate not started: the ignition is on (scheduled, trying again)");
+            return Fail;
+        }
     }
     return m_batctrl.Climate(enable) ? Success : Fail;
 }
@@ -1779,7 +1800,9 @@ void OvmsVehicleVWeGolf::CommandWindowHeat(OvmsWriter* writer, bool enable, int 
     uint8_t windows = vwe_parse_windows(argc, argv);
     if (windows == 0) { writer->puts("Windows: both | front | rear"); return; }
     if (!m_batctrl.WindowHeat(enable, windows)) {
-        writer->puts("Window heating refused — another command is in progress. Try again.");
+        writer->puts(enable && VWeGolfBatteryControl::IgnitionOn()
+                         ? "Window heating refused — the ignition is on."
+                         : "Window heating refused — another command is in progress. Try again.");
         return;
     }
     writer->printf("Window heating %s (%s) requested (waking vehicle).\n", enable ? "start" : "stop",

@@ -47,9 +47,12 @@ class simcom7670 : public modemdriver
     void StartupNMEA();
     void ShutdownNMEA();
     void StatusPoller();
+    int GetMuxChannels();
+    int GetMuxChannelCMD();
     modem::modem_state1_t State1Ticker1(modem::modem_state1_t state);
     void SendGNSSRequest(std::string event, void* data);
     std::string GetNetTypes();
+    bool SetNetworkType(std::string new_net_type);
 
   private:
     TimerHandle_t m_timer;

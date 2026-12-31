@@ -31,6 +31,7 @@
 #include "ovms_config.h"
 #include "ovms_log.h"
 #include "ovms_metrics.h"
+#include "ovms_mutex.h"
 #include "vehicle.h"
 #ifdef CONFIG_OVMS_COMP_WEBSERVER
 #include "ovms_webserver.h"
@@ -40,6 +41,7 @@
 #include "egolf/bms.h"                 // battery health values, lifetime counters
 #include "egolf/ident.h"               // control unit identification
 #include "egolf/charger.h"             // AC charging values (mains, pack, sockets)
+#include "egolf/gps.h"                 // GPS values from the infotainment
 #include <ctime>
 #include <string>
 
@@ -146,8 +148,18 @@
 // A request (or a read of all cells) without a result after this long is given up (the reply takes well under 1 s).
 #define VWEGOLF_HEALTH_REQUEST_TIMEOUT_MS 30000
 // Wall-clock times before this (2024-01-01) mean the clock is not set yet (after a power loss, before GPS or the
-// network set it): the automatic read waits.
+// network set it): the automatic read waits. Also the lower limit for a valid GPS time from the car.
 #define VWEGOLF_CLOCK_VALID_EPOCH 1704067200
+
+// GPS: v.p.gpsmode while the values come from the car (the modem GPS writes its own mode, e.g. "AA").
+#define VWEGOLF_GPS_MODE "CAR"
+// The modem GPS has priority while its last fix is not older than this (the SIM7670 is asked every 5 s).
+#define VWEGOLF_GPS_MODEM_SECS 20
+// No lock when no position has arrived for this long, or when the car's GPS time has not advanced for this long (the
+// frames are then repeats of an old position).
+#define VWEGOLF_GPS_MAX_AGE_MS 5000
+// Below this speed (km/h) the GPS course is no usable heading.
+#define VWEGOLF_GPS_HEADING_MIN_KPH 5
 
 // Wall-clock time (seconds since 1970) for the battery health schedule; tests can set it.
 #ifdef VWEGOLF_NATIVE_TEST
@@ -169,7 +181,8 @@ class OvmsVehicleVWeGolf : public OvmsVehicle {
     ~OvmsVehicleVWeGolf();
 
     void IncomingFrameCan3(CAN_frame_t* p_frame) override;
-    // FCAN (can2, listen-only): charging fallback while KCAN sleeps (see the constructor).
+    // FCAN (can2, listen-only): 0x191 always, the other charging frames while KCAN sleeps (see the
+    // constructor).
     void IncomingFrameCan2(CAN_frame_t* p_frame) override;
     // OBD CAN (can1), only while the OBD diagnostics run (vehicle_vwegolf_obd.cpp).
     void IncomingFrameCan1(CAN_frame_t* p_frame) override;
@@ -190,9 +203,6 @@ class OvmsVehicleVWeGolf : public OvmsVehicle {
     vehicle_command_t CommandHorn();
     vehicle_command_t CommandPanic();
     vehicle_command_t CommandIndicators();
-    vehicle_command_t CommandMirrorFoldIn();
-    vehicle_command_t CommandLock(const char* pin) override;
-    vehicle_command_t CommandUnlock(const char* pin) override;
     vehicle_command_t CommandWakeup() override;
     vehicle_command_t CommandClimateControl(bool enable) override;
     // Charge control — shares the BatteryControl (LSG 0x25) command path with climate.
@@ -209,8 +219,9 @@ class OvmsVehicleVWeGolf : public OvmsVehicle {
     void Ticker1(uint32_t ticker) override;
 
  private:
-    // Decode one frame into metrics. Called for every KCAN frame, and for the FCAN charging set while
-    // KCAN sleeps — so it must not touch KCAN bus state (idle counter, OCU keepalive).
+    // Decode one frame into metrics. Called for every KCAN frame except 0x191, for every FCAN 0x191,
+    // and for the rest of the FCAN charging set while KCAN sleeps — so it must not touch KCAN bus
+    // state (idle counter, OCU keepalive).
     void DecodeFrame(CAN_frame_t* p_frame);
     // Program can2's MCP2515 acceptance filter so only the FCAN charging set reaches the CPU.
     void SetFcanFilter();
@@ -250,7 +261,7 @@ class OvmsVehicleVWeGolf : public OvmsVehicle {
     uint8_t m_oem_ocu_idle_ticks = VWEGOLF_BUS_TIMEOUT_SECS;
 
     // Wake session: NM wake request as the spare node + the 0x5A7 frame (which carries the
-    // mirror / lock / horn request flags), both once a second from Ticker1, for
+    // horn / hazard lights / panic request flags), both once a second from Ticker1, for
     // VWEGOLF_WAKE_HOLD_SECS (longer while `xvg obd read wake` holds it, see m_read_hold). Started only by
     // `wakeup` or `xvg obd read wake`, so OVMS never shows up as a node unasked.
     bool m_wake_session = false;
@@ -268,12 +279,21 @@ class OvmsVehicleVWeGolf : public OvmsVehicle {
     // (0x17332510) and clima ECU status (0x5EA) frames.
     VWeGolfBatteryControl m_batctrl;
 
-    bool m_mirror_fold_in_requested = false;
     bool m_horn_requested = false;
     bool m_indicators_requested = false;
     bool m_panic_requested = false;
-    bool m_unlock_requested = false;
-    bool m_lock_requested = false;
+
+    // GPS from the car (egolf/gps.h). The CAN RX task only stores the values (m_gps_rx, under m_gps_mutex); GpsTicker
+    // publishes them once a second from Ticker1. The metrics run the listeners of ovms_location, which read the
+    // config and use the list of locations: that belongs to the events task and must not hold up the CAN RX task.
+    void GpsTicker();
+    void GpsLost(int satellites = 0);  // no lock, quality 0, position kept; nothing if the modem GPS wrote last
+    bool GpsModemTicker();             // once a second; true = the modem GPS has priority
+    OvmsMutex m_gps_mutex;
+    VWeGolfGpsData m_gps_rx;
+    // Events task only:
+    int m_gps_modem_secs = VWEGOLF_GPS_MODEM_SECS + 1;  // since the last fix of the modem GPS, counts up to this
+    VWeGolfGpsClock m_gps_clock{VWEGOLF_CLOCK_VALID_EPOCH, VWEGOLF_GPS_MAX_AGE_MS};
 
     // VIN assembly state. Frame 0x6B4 carries the 17-char VIN split across three frames
     // identified by data[0]. We collect all three before committing to the metric.

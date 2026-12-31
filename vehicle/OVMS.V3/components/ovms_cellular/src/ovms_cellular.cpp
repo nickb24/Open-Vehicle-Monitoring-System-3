@@ -703,6 +703,10 @@ void modem::State1Enter(modem_state1_t newstate)
       break;
 
     case PoweringOn:
+      StopPPP();
+      StopNMEA();
+      StopMux();
+      m_buffer.EmptyAll();
       if ( (strcmp(m_driver->GetModel(),"auto") != 0) &&
            (MyConfig.GetParamValue("modem", "driver","auto").compare("auto")==0) )
         {
@@ -1042,10 +1046,10 @@ modem::modem_state1_t modem::State1Ticker1()
     case MuxStart:
       if (m_mux != NULL)
         {
-        if ((m_state1_ticker>5)&&((m_state1_ticker % 30) == 0))
-          { m_driver->StatusPoller(); }
         if (m_mux->IsMuxUp())
           return NetWait;
+        if ((m_state1_ticker>5)&&((m_state1_ticker % 30) == 0) && m_mux->IsChannelOpen(m_mux_channel_POLL))
+          { m_driver->StatusPoller(); }
         }
       break;
 
@@ -1218,7 +1222,7 @@ void modem::StandardLineHandler(int channel, OvmsBuffer* buf, std::string line)
   // Log incoming data other than GPS NMEA
   ESP_LOGD(TAG, "mux-rx-line #%d (%d/%d): %s", channel, line.length(), buf->UsedSpace(), line.c_str());
 
-  if ((line.compare(0, 8, "CONNECT ") == 0)&&(m_state1 == NetStart)&&(m_state1_userdata == 1))
+  if ((line.compare(0, 7, "CONNECT") == 0)&&(m_state1 == NetStart)&&(m_state1_userdata == 1))
     {
     ESP_LOGI(TAG, "PPP Connection is ready to start");
     m_state1_userdata = 2;
@@ -1732,6 +1736,13 @@ void modem::StopNMEA()
 
 void modem::StartMux()
   {
+  if (m_mux != NULL)
+    {
+    ESP_LOGW(TAG, "StartMux: stale MUX detected, tearing down before restart");
+    StopPPP();
+    StopNMEA();
+    StopMux();
+    }
   OvmsMutexLock lock(&m_mux_mutex);
   if (m_mux == NULL)
     {

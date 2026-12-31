@@ -89,6 +89,7 @@ enum ProfileOperation : uint8_t {
   PO_CLIMATE       = 0x02,  // climatise (preconditioning)
   PO_ALLOW_BATTERY = 0x04,  // climatise without external supply (use HV battery)
 };
+inline bool operationNeedsMains(uint8_t op) { return (op & PO_CHARGING) || !(op & PO_ALLOW_BATTERY); }
 
 // ⚠⚠ HARD SAFETY LIMIT — the BCU must NEVER be written a maxCurrent above 0x20 (32 A). A higher
 // value BREAKS the car's charging and requires a dealer/factory reset to recover (confirmed on-car).
@@ -227,8 +228,9 @@ inline bool decodeTimer(const uint8_t* rec, uint16_t len, Timer& out) {
   return true;
 }
 
-// TimerState (func 0x13): 2-byte body {enabledMask, 0x00}; bit i => timer (i+1)
-// programmed/enabled. [FW+WIRE]
+// TimerState (func 0x13): 2-byte body {enabledMask, runningMask}; bit i => timer (i+1).
+// enabledMask: programmed/enabled. [FW+WIRE]
+// runningMask: the timers running a charge now, only in the car's reports [WIRE]; a write sends 0x00.
 // Writes carry only the bits of timers 1-3: the e-Golf has three departure timers (the car's own
 // screen offers three, and the BCU's FunctionList has no timer 4 function, 0x17), so a timer 4 bit
 // is never written. Reads keep all four bits.

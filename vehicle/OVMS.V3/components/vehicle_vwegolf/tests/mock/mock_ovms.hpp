@@ -125,12 +125,24 @@ struct pcpapp {
 };
 extern pcpapp MyPcpApp;
 
+// Real: main/ovms_mutex.h. No threads in the tests: does nothing.
+struct OvmsMutex {};
+struct OvmsMutexLock {
+    explicit OvmsMutexLock(OvmsMutex*) {}
+    ~OvmsMutexLock() {}
+};
+
 // Real: main/ovms_utils.h.
 template<typename T> T Atomic_Get(volatile const T& variable) { return __atomic_load_n(&variable, __ATOMIC_SEQ_CST); }
 template<typename T> T Atomic_Swap(volatile T& variable, T newVal) {
     return __atomic_exchange_n(&variable, newVal, __ATOMIC_SEQ_CST);
 }
+// Optional test hook run once before the next Atomic_SwapIf, e.g. to let another task get there first.
+extern std::function<void()> g_swap_hook;
 template<typename T> bool Atomic_SwapIf(volatile T& variable, T checkval, T newVal) {
+    auto hook = g_swap_hook;
+    g_swap_hook = nullptr;
+    if (hook) hook();
     return __atomic_compare_exchange_n(&variable, &checkval, newVal, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 
@@ -155,6 +167,8 @@ typedef std::function<void(std::string, void*)> EventCallback;
 struct OvmsEvents {
     struct Entry { std::string caller, event; EventCallback cb; };
     std::vector<Entry> entries;
+    bool in_events_task = false;  // set by a test that plays the events task
+    bool IsEventsTask() { return in_events_task; }
     void RegisterEvent(std::string caller, std::string event, EventCallback cb) {
         entries.push_back({caller, event, cb});
     }
@@ -211,7 +225,14 @@ struct MetricStore {
     // range_est bug — a static-value check passes but the metric isn't live.
     std::map<std::string, int>         writes;
     std::map<std::string, std::vector<double>> vectors;  // vector metrics (e.g. per-cell values)
-    void reset() { numbers.clear(); strings.clear(); writes.clear(); vectors.clear(); }
+    std::map<std::string, int>         order;  // number of the last write, to check the order of writes
+    int                                last_write = 0;
+    std::map<std::string, uint32_t>    written_ms;  // g_tick_count at the last write
+    void wrote(const std::string& n) { writes[n]++; order[n] = ++last_write; written_ms[n] = g_tick_count; }
+    void reset() {
+        numbers.clear(); strings.clear(); writes.clear(); vectors.clear(); order.clear();
+        written_ms.clear();
+    }
     int  write_count(const std::string& n) const {
         auto it = writes.find(n);
         return it == writes.end() ? 0 : it->second;
@@ -225,6 +246,9 @@ inline std::map<std::string, void*>& mock_metric_registry() {
     return registry;
 }
 
+// Optional test hook run on every numeric SetValue, with the metric's name.
+extern std::function<void(const std::string&)> g_metric_hook;
+
 template<typename T>
 struct OvmsMetric {
     std::string name;
@@ -234,7 +258,8 @@ struct OvmsMetric {
     bool IsDefined() const          { return g_metrics.numbers.count(name) != 0; }
     void SetValue(T v)              {
         g_metrics.numbers[name] = static_cast<double>(v);
-        g_metrics.writes[name]++;
+        g_metrics.wrote(name);
+        if (auto hook = g_metric_hook) hook(name);
     }
     void SetValue(T v, int /*unit*/) { SetValue(v); }  // unit arg used by real metrics, ignored here
     void Clear()                    { g_metrics.numbers.erase(name); }
@@ -253,11 +278,11 @@ struct OvmsMetric<std::string> {
     explicit OvmsMetric(const char* n) : name(n) {}
     void        SetValue(const std::string& v) {
         g_metrics.strings[name] = v;
-        g_metrics.writes[name]++;
+        g_metrics.wrote(name);
     }
     void        SetValue(const char* v)        {
         g_metrics.strings[name] = v ? v : "";
-        g_metrics.writes[name]++;
+        g_metrics.wrote(name);
     }
     void        Clear() { g_metrics.strings.erase(name); }
     std::string AsValue()  const {
@@ -265,6 +290,7 @@ struct OvmsMetric<std::string> {
         return it != g_metrics.strings.end() ? it->second : "";
     }
     std::string AsString() const { return AsValue(); }
+    uint32_t    Age() const { return (g_tick_count - g_metrics.written_ms[name]) / 1000; }
 };
 
 template<>
@@ -273,7 +299,7 @@ struct OvmsMetric<bool> {
     explicit OvmsMetric(const char* n) : name(n) {}
     void SetValue(bool v) {
         g_metrics.numbers[name] = v ? 1.0 : 0.0;
-        g_metrics.writes[name]++;
+        g_metrics.wrote(name);
     }
     bool AsValue() const  { return g_metrics.numbers[name] != 0.0; }
     bool AsBool()  const  { return AsValue(); }
@@ -295,13 +321,14 @@ struct OvmsMetricVector {
     }
     void SetValue(const std::vector<T>& v) {
         g_metrics.vectors[name] = std::vector<double>(v.begin(), v.end());
-        g_metrics.writes[name]++;
+        g_metrics.wrote(name);
     }
     void Clear() { g_metrics.vectors.erase(name); }
 };
 
 using OvmsMetricFloat  = OvmsMetric<float>;
 using OvmsMetricInt    = OvmsMetric<int>;
+using OvmsMetricInt64  = OvmsMetric<int64_t>;
 using OvmsMetricBool   = OvmsMetric<bool>;
 using OvmsMetricString = OvmsMetric<std::string>;
 
@@ -319,8 +346,6 @@ struct StandardMetricsType {
     OvmsMetricBool*   ms_v_bat_12v_voltage_alert = new OvmsMetricBool("ms_v_bat_12v_voltage_alert");
     OvmsMetricFloat*  ms_v_bat_range_est        = new OvmsMetricFloat("ms_v_bat_range_est");
     OvmsMetricFloat*  ms_v_bat_range_ideal      = new OvmsMetricFloat("ms_v_bat_range_ideal");
-    OvmsMetricFloat*  ms_v_bat_energy_used      = new OvmsMetricFloat("ms_v_bat_energy_used");
-    OvmsMetricFloat*  ms_v_bat_energy_recd      = new OvmsMetricFloat("ms_v_bat_energy_recd");
     OvmsMetricFloat*  ms_v_bat_pack_vmin          = new OvmsMetricFloat("ms_v_bat_pack_vmin");
     OvmsMetricFloat*  ms_v_bat_pack_vmax          = new OvmsMetricFloat("ms_v_bat_pack_vmax");
     OvmsMetricFloat*  ms_v_bat_pack_tmin          = new OvmsMetricFloat("ms_v_bat_pack_tmin");
@@ -335,6 +360,13 @@ struct StandardMetricsType {
     OvmsMetricFloat*  ms_v_pos_latitude         = new OvmsMetricFloat("ms_v_pos_latitude");
     OvmsMetricFloat*  ms_v_pos_longitude        = new OvmsMetricFloat("ms_v_pos_longitude");
     OvmsMetricBool*   ms_v_pos_gpslock          = new OvmsMetricBool("ms_v_pos_gpslock");
+    OvmsMetricString* ms_v_pos_gpsmode          = new OvmsMetricString("ms_v_pos_gpsmode");
+    OvmsMetricFloat*  ms_v_pos_gpshdop          = new OvmsMetricFloat("ms_v_pos_gpshdop");
+    OvmsMetricInt*    ms_v_pos_satcount         = new OvmsMetricInt("ms_v_pos_satcount");
+    OvmsMetricInt*    ms_v_pos_gpssq            = new OvmsMetricInt("ms_v_pos_gpssq");
+    OvmsMetricInt64*  ms_v_pos_gpstime          = new OvmsMetricInt64("ms_v_pos_gpstime");
+    OvmsMetricFloat*  ms_v_pos_direction        = new OvmsMetricFloat("ms_v_pos_direction");
+    OvmsMetricFloat*  ms_v_pos_altitude         = new OvmsMetricFloat("ms_v_pos_altitude");
     // Environment / body
     OvmsMetricInt*    ms_v_env_gear             = new OvmsMetricInt("ms_v_env_gear");
     OvmsMetricInt*    ms_v_env_drivemode        = new OvmsMetricInt("ms_v_env_drivemode");
@@ -630,6 +662,7 @@ struct OvmsVehicle {
     // Scheduled climate restart state of the real OvmsVehicle (protected there).
     bool m_climate_restart = false;
     int  m_climate_restart_ticker = 0;
+    bool m_climate_retry = false;
 
     // Allocate a real canbus per registered bus so the command/wake/heartbeat paths
     // (which call m_canN->WriteStandard/WriteExtended/GetErrorState) have a live object

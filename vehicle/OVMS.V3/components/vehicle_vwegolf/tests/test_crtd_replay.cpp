@@ -93,11 +93,11 @@ static int replay_crtd(OvmsVehicleVWeGolf* v, const char* path) {
 
         if (bus == 3) {
             // KCAN: everything the module reads (incl. gear 0x187 and VIN 0x6B4) is gatewayed onto
-            // KCAN while it is awake, so IncomingFrameCan3 decodes all of it.
+            // KCAN while it is awake, so IncomingFrameCan3 decodes all of it except 0x191.
             frame.origin = v->m_can3;
             v->IncomingFrameCan3(&frame);
         } else if (bus == 2) {
-            // FCAN: the charging fallback, used only while KCAN is idle (IncomingFrameCan2).
+            // FCAN: 0x191 always, the other charging frames while KCAN is idle (IncomingFrameCan2).
             frame.origin = v->m_can2;
             v->IncomingFrameCan2(&frame);
         } else {
@@ -155,6 +155,23 @@ void test_crtd_replay() {
     // --- Gear: 0x187 byte2=0x12, nibble=2 → Park → gear=0 ---
     int gear = StandardMetrics.ms_v_env_gear->AsValue();
     CHECK(gear == 0, "Gear = 0 (Park)");
+
+    // --- GPS: only the committed fixture has a known position ---
+    if (strcmp(used_path, candidates[1]) == 0) {
+        // The GPS values are published once a second, as soon as the GPS time has advanced.
+        static_cast<OvmsVehicle*>(v)->Ticker1(1);
+        CAN_frame_t f = {};
+        f.MsgID = 0x485;
+        f.FIR.B.DLC = 8;
+        f.data.u32[1] = 1705316401;  // UTC time of the fixture + 1 s
+        v->IncomingFrameCan3(&f);
+        static_cast<OvmsVehicle*>(v)->Ticker1(2);
+        CHECK(near_f(StandardMetrics.ms_v_pos_latitude->AsFloat(), 52.5163f, 0.0001f) &&
+                  near_f(StandardMetrics.ms_v_pos_longitude->AsFloat(), 13.3777f, 0.0001f),
+              "GPS position of the fixture");
+        CHECK(StandardMetrics.ms_v_pos_gpslock->AsBool() && StandardMetrics.ms_v_pos_gpssq->AsInt() == 77,
+              "GPS lock and quality of the fixture");
+    }
 
     // VIN (0x6B4) is decoded in IncomingFrameCan3 (KCAN). The synthetic fixture has no VIN
     // frames, so VIN is not exercised here; see test_vin_0x6B4() for that path.
