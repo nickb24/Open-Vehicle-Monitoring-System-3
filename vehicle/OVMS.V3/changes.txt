@@ -62,6 +62,8 @@ Open Vehicle Monitor System v3 - Change log
     warning in the e-Golf user guide before you enable the OBD diagnostics.
   New config:
     [xvg] obd.enable.alarm_armed     -- OBD diagnostics also while the alarm is armed (default: yes)
+- VW e-Golf: alert when the anti-theft alarm goes off, and when it stops (v.e.alarm, events
+    vehicle.alarm.on / vehicle.alarm.off).
 - smart EQ: added ED4scan Data web UI page (`/xsq/ed4scan`, Vehicle → ED4scan Data) displaying
     live BMS, EVC and OBL diagnostic data analogous to `xsq ed4scan` (serial/ident numbers, SOH,
     HV contactor cycles, SOC kernel & recalibration, battery state, 12V DCDC, OBL charger/leakage,
